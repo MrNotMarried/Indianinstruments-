@@ -93,7 +93,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenSvarProcessor::createLay
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { ParamIDs::bendRange, 1 }, "Bend Range", 1, 12, 2,
                                                      AudioParameterIntAttributes().withLabel ("st")));
 
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::droneOn, 1 }, "Tanpura Drone", false));
+    // a two-step choice rather than AudioParameterBool: its normalised value always snaps
+    // to 0 or 1, so a restored state reads back exactly (strict hosts/validators check this)
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::droneOn, 1 }, "Tanpura Drone",
+                                                        StringArray { "Off", "On" }, 0));
     layout.add (unit (ParamIDs::droneLevel, "Drone Level", 0.5f, pct));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::droneSpeed, 1 }, "Drone Cycle",
                                                        NormalisableRange<float> (2.0f, 10.0f), 4.5f,

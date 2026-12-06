@@ -149,6 +149,15 @@ int main (int argc, char** argv)
         plugin->setStateInformation (state.getData(), (int) state.getSize());
         check (std::abs (character->getValue() - 0.83f) < 0.01f, "character restored from state");
         check (drone->getValue() > 0.5f, "drone switch restored from state");
+
+        // pluginval's check: a non-snapped value set after saving must be undone by restoring
+        drone->setValueNotifyingHost (0.0f);
+        MemoryBlock offState;
+        plugin->getStateInformation (offState);
+        drone->setValueNotifyingHost (0.248f);
+        plugin->setStateInformation (offState.getData(), (int) offState.getSize());
+        check (std::abs (drone->getValue()) < 0.1f, "in-between switch value replaced by restored state (got "
+                                                        + String (drone->getValue()) + ")");
         drone->setValueNotifyingHost (0.0f);
     }
 
