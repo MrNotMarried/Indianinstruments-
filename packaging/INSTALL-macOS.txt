@@ -1,0 +1,27 @@
+OpenSvar - open-source Indian instruments
+=========================================
+
+Easy install
+------------
+1. Right-click "install-macos.command" and choose Open (macOS asks once because
+   the file was downloaded from the internet). A Terminal window installs the
+   plug-in for your user account.
+   Or, in Terminal:  bash /path/to/OpenSvar-macOS/install-macos.command
+
+Manual install
+--------------
+Copy  OpenSvar.component  to  ~/Library/Audio/Plug-Ins/Components/
+Copy  OpenSvar.vst3       to  ~/Library/Audio/Plug-Ins/VST3/
+Then run in Terminal:
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/OpenSvar.component
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/OpenSvar.vst3
+
+Using it in Logic Pro
+---------------------
+- Start (or restart) Logic Pro. It scans new Audio Units on launch.
+- New track > Software Instrument.
+- Instrument slot > AU Instruments > OpenSvar > OpenSvar.
+- If it is missing: Logic Pro > Settings > Plug-in Manager, find OpenSvar,
+  and click "Reset & Rescan Selection".
+
+OpenSvar.app is a standalone version that runs without a DAW.

@@ -1,0 +1,165 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to attach files to a GitHub Release on tags
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  macos:
+    name: macOS (AU + VST3 + Standalone, universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config $BUILD_TYPE --parallel 4
+
+      - name: DSP tests
+        run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure
+
+      - name: Ad-hoc code sign
+        run: |
+          ART=build/OpenSvar_artefacts/$BUILD_TYPE
+          codesign --force --deep --sign - "$ART/AU/OpenSvar.component"
+          codesign --force --deep --sign - "$ART/VST3/OpenSvar.vst3"
+          codesign --force --deep --sign - "$ART/Standalone/OpenSvar.app"
+
+      - name: Validate AU with auval (what Logic Pro runs)
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/OpenSvar_artefacts/$BUILD_TYPE/AU/OpenSvar.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -a | grep -i osvr || true
+          auval -v aumu Svar Osvr
+
+      - name: Validate with pluginval
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process \
+            build/OpenSvar_artefacts/$BUILD_TYPE/VST3/OpenSvar.vst3
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --validate-in-process \
+            ~/Library/Audio/Plug-Ins/Components/OpenSvar.component
+
+      - name: Package
+        run: |
+          ART=build/OpenSvar_artefacts/$BUILD_TYPE
+          mkdir -p dist/OpenSvar-macOS
+          cp -R "$ART/AU/OpenSvar.component" "$ART/VST3/OpenSvar.vst3" "$ART/Standalone/OpenSvar.app" dist/OpenSvar-macOS/
+          cp packaging/INSTALL-macOS.txt dist/OpenSvar-macOS/
+          cp packaging/install-macos.command dist/OpenSvar-macOS/
+          chmod +x dist/OpenSvar-macOS/install-macos.command
+          cd dist && ditto -c -k --keepParent OpenSvar-macOS OpenSvar-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenSvar-macOS
+          path: dist/OpenSvar-macOS.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OpenSvar-macOS.zip
+
+  windows:
+    name: Windows (VST3 + Standalone)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: DSP tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/OpenSvar-Windows | Out-Null
+          Copy-Item -Recurse build/OpenSvar_artefacts/Release/VST3/OpenSvar.vst3 dist/OpenSvar-Windows/
+          Copy-Item build/OpenSvar_artefacts/Release/Standalone/OpenSvar.exe dist/OpenSvar-Windows/
+          Compress-Archive -Path dist/OpenSvar-Windows -DestinationPath dist/OpenSvar-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenSvar-Windows
+          path: dist/OpenSvar-Windows.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OpenSvar-Windows.zip
+
+  linux:
+    name: Linux (VST3 + Standalone)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libxi-dev libegl-dev libglu1-mesa-dev mesa-common-dev xvfb
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DOPENSVAR_BUILD_HOST_TEST=ON
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: DSP tests (and render demo audio)
+        run: |
+          mkdir -p demos
+          ./build/opensvar_tests demos
+
+      - name: VST3 host test
+        run: xvfb-run -a ./build/opensvar_host_test_artefacts/$BUILD_TYPE/opensvar_host_test build/OpenSvar_artefacts/$BUILD_TYPE/VST3/OpenSvar.vst3
+
+      - name: Validate with pluginval
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 8 --validate-in-process build/OpenSvar_artefacts/$BUILD_TYPE/VST3/OpenSvar.vst3
+
+      - name: Package
+        run: |
+          mkdir -p dist/OpenSvar-Linux
+          cp -R build/OpenSvar_artefacts/$BUILD_TYPE/VST3/OpenSvar.vst3 build/OpenSvar_artefacts/$BUILD_TYPE/Standalone/OpenSvar dist/OpenSvar-Linux/
+          cd dist && tar czf OpenSvar-Linux.tar.gz OpenSvar-Linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenSvar-Linux
+          path: dist/OpenSvar-Linux.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenSvar-demo-audio
+          path: demos/*.wav
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OpenSvar-Linux.tar.gz
