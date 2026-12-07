@@ -173,16 +173,111 @@ void SargamKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle
 }
 
 //==============================================================================
-OpenSvarEditor::OpenSvarEditor (OpenSvarProcessor& p)
-    : juce::AudioProcessorEditor (p), processor (p), keyboard (p.getKeyboardState(), p.getState())
+void TaalDisplay::refresh()
 {
-    setLookAndFeel (&lnf);
+    auto& st = processor.getState();
+    const int t = juce::roundToInt (st.getRawParameterValue (ParamIDs::taal)->load());
+    const bool on = st.getRawParameterValue (ParamIDs::taalOn)->load() > 0.5f;
+    const bool running = on && processor.isTaalRunning();
+    const int matra = running ? static_cast<int> (std::floor (processor.getTaalPosition())) : -1;
 
+    if (t != lastTaal || on != lastOn || running != lastRunning || matra != lastMatra)
+    {
+        lastTaal = t;
+        lastOn = on;
+        lastRunning = running;
+        lastMatra = matra;
+        repaint();
+    }
+}
+
+void TaalDisplay::paint (juce::Graphics& g)
+{
+    const auto& t = svar::getParsedTaal (juce::jmax (0, lastTaal));
+    const int n = t.length();
+    const int numVibhags = static_cast<int> (t.vibhagStarts.size());
+    const float gap = 0.45f; // extra space between vibhags, in cells
+    const auto area = getLocalBounds().toFloat();
+    const float cell = area.getWidth() / (static_cast<float> (n) + gap * static_cast<float> (numVibhags - 1));
+    const float radius = juce::jmin (cell * 0.3f, 10.0f);
+    const float cy = area.getY() + 24.0f;
+
+    g.setOpacity (1.0f);
+    float x = area.getX();
+    for (int m = 0; m < n; ++m)
+    {
+        const int v = t.vibhagOf[static_cast<size_t> (m)];
+        if (t.isVibhagStart (m) && m > 0)
+            x += gap * cell;
+
+        const float cx = x + cell * 0.5f;
+        const bool khali = t.isKhali (m);
+        const bool current = m == lastMatra;
+        const float dim = lastOn ? 1.0f : 0.45f;
+
+        if (t.isVibhagStart (m))
+        {
+            const auto& mark = t.markers[static_cast<size_t> (v)];
+            g.setColour ((mark == "X" ? SvarLookAndFeel::saffron : SvarLookAndFeel::cream).withMultipliedAlpha (dim));
+            g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.drawText (mark, juce::Rectangle<float> (cx - 12.0f, area.getY(), 24.0f, 12.0f), juce::Justification::centred);
+        }
+
+        auto circle = juce::Rectangle<float> (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+        if (current)
+        {
+            g.setColour (SvarLookAndFeel::saffron);
+            g.fillEllipse (circle.expanded (2.0f));
+        }
+        else if (! khali)
+        {
+            g.setColour (SvarLookAndFeel::maroon.withMultipliedAlpha (dim));
+            g.fillEllipse (circle);
+        }
+        g.setColour ((m == 0 ? SvarLookAndFeel::saffron : SvarLookAndFeel::muted).withMultipliedAlpha (dim));
+        g.drawEllipse (circle, m == 0 ? 2.0f : 1.0f);
+
+        g.setColour ((current ? SvarLookAndFeel::saffron : SvarLookAndFeel::cream).withMultipliedAlpha (dim * 0.9f));
+        g.setFont (juce::Font (juce::FontOptions (11.0f)).withHorizontalScale (0.85f));
+        g.drawFittedText (t.bolText[static_cast<size_t> (m)],
+                          juce::Rectangle<float> (x, cy + radius + 3.0f, cell, 14.0f).toNearestInt(),
+                          juce::Justification::centred, 1, 0.6f);
+        x += cell;
+    }
+
+    if (lastOn && ! lastRunning)
+    {
+        const bool free = processor.getState().getRawParameterValue (ParamIDs::taalSync)->load() > 0.5f;
+        if (! free)
+        {
+            g.setColour (SvarLookAndFeel::panel.withAlpha (0.85f));
+            g.fillRect (area);
+            g.setColour (SvarLookAndFeel::cream);
+            g.setFont (juce::Font (juce::FontOptions (13.0f)));
+            g.drawText ("Press play in your DAW: the taal follows the song position, with sam on bar 1.",
+                        area.withHeight (area.getHeight() * 0.55f), juce::Justification::centredBottom);
+            g.setColour (SvarLookAndFeel::muted);
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText ("Set Tempo to Free to play without the transport.",
+                        area.withTrimmedTop (area.getHeight() * 0.55f), juce::Justification::centredTop);
+        }
+    }
+}
+
+//==============================================================================
+MainPanel::MainPanel (OpenSvarProcessor& p)
+    : processor (p), taalDisplay (p), keyboard (p.getKeyboardState(), p.getState())
+{
     setupChoice (instrument, ParamIDs::instrument, "Instrument", OpenSvarProcessor::instrumentNames());
     setupChoice (tonic, ParamIDs::tonic, "Sa (tonic)", OpenSvarProcessor::tonicNames());
     setupChoice (raga, ParamIDs::raga, "Raga / scale lock", OpenSvarProcessor::ragaNames());
     setupChoice (tuning, ParamIDs::tuning, "Tuning", { "Equal (12-TET)", "Shruti (Just)" });
     setupChoice (droneFirst, ParamIDs::droneFirst, "First string", { "Pa", "Ma", "Ni", "Sa" });
+
+    setupChoice (taal, ParamIDs::taal, "Taal", OpenSvarProcessor::taalNames());
+    setupChoice (taalDrum, ParamIDs::taalDrum, "Drum", { "Tabla", "Dholak" });
+    setupChoice (taalMatra, ParamIDs::taalMatra, "One matra =", { "1/2 note", "1/4 note", "1/8 note" });
+    setupChoice (taalSync, ParamIDs::taalSync, "Tempo", { "Follow host", "Free" });
 
     presetLabel.setText ("Preset", juce::dontSendNotification);
     presetLabel.setColour (juce::Label::textColourId, SvarLookAndFeel::muted);
@@ -210,10 +305,14 @@ OpenSvarEditor::OpenSvarEditor (OpenSvarProcessor& p)
     setupKnob (reverbMix, ParamIDs::reverbMix, "Reverb");
     setupKnob (reverbSize, ParamIDs::reverbSize, "Room");
     setupKnob (volume, ParamIDs::volume, "Volume");
+    setupKnob (taalTempo, ParamIDs::taalTempo, "Free tempo");
+    setupKnob (taalVariation, ParamIDs::taalVariation, "Variation");
+    setupKnob (taalLevel, ParamIDs::taalLevel, "Level");
 
-    addAndMakeVisible (droneButton);
-    droneAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        processor.getState(), ParamIDs::droneOn, droneButton);
+    setupToggle (droneButton, droneAttachment, ParamIDs::droneOn);
+    setupToggle (taalButton, taalAttachment, ParamIDs::taalOn);
+
+    addAndMakeVisible (taalDisplay);
 
     hint.setColour (juce::Label::textColourId, SvarLookAndFeel::cream.withAlpha (0.85f));
     hint.setFont (juce::Font (juce::FontOptions (13.0f)));
@@ -226,18 +325,17 @@ OpenSvarEditor::OpenSvarEditor (OpenSvarProcessor& p)
     keyboard.setKeyWidth (26.0f);
     addAndMakeVisible (keyboard);
 
-    setSize (960, 660);
+    setSize (kWidth, kHeight);
     timerCallback();
-    startTimerHz (12);
+    startTimerHz (30);
 }
 
-OpenSvarEditor::~OpenSvarEditor()
+MainPanel::~MainPanel()
 {
     stopTimer();
-    setLookAndFeel (nullptr);
 }
 
-void OpenSvarEditor::setupKnob (Knob& k, const char* paramId, const juce::String& name)
+void MainPanel::setupKnob (Knob& k, const char* paramId, const juce::String& name)
 {
     k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 76, 18);
@@ -255,7 +353,7 @@ void OpenSvarEditor::setupKnob (Knob& k, const char* paramId, const juce::String
     k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (processor.getState(), paramId, k.slider);
 }
 
-void OpenSvarEditor::setupChoice (Choice& c, const char* paramId, const juce::String& name, const juce::StringArray& items)
+void MainPanel::setupChoice (Choice& c, const char* paramId, const juce::String& name, const juce::StringArray& items)
 {
     c.box.addItemList (items, 1);
     addAndMakeVisible (c.box);
@@ -268,8 +366,26 @@ void OpenSvarEditor::setupChoice (Choice& c, const char* paramId, const juce::St
     c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (processor.getState(), paramId, c.box);
 }
 
-void OpenSvarEditor::timerCallback()
+void MainPanel::setupToggle (juce::ToggleButton& b, std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>& a,
+                             const char* paramId)
 {
+    addAndMakeVisible (b);
+    a = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (processor.getState(), paramId, b);
+}
+
+void MainPanel::placeChoice (Choice& c, juce::Rectangle<int> box)
+{
+    c.label.setBounds (box.getX(), box.getY() - 18, box.getWidth(), 16);
+    c.box.setBounds (box);
+}
+
+void MainPanel::timerCallback()
+{
+    taalDisplay.refresh();
+
+    if (++tick % 3 != 0)
+        return;
+
     auto& st = processor.getState();
     const int inst = juce::roundToInt (st.getRawParameterValue (ParamIDs::instrument)->load());
     const int t = juce::roundToInt (st.getRawParameterValue (ParamIDs::tonic)->load());
@@ -302,11 +418,15 @@ void OpenSvarEditor::timerCallback()
         keyboard.repaint();
     }
 
+    const bool free = st.getRawParameterValue (ParamIDs::taalSync)->load() > 0.5f;
+    taalTempo.slider.setEnabled (free);
+    taalTempo.label.setAlpha (free ? 1.0f : 0.4f);
+
     if (presetBox.getSelectedId() != processor.getCurrentProgram() + 1)
         presetBox.setSelectedId (processor.getCurrentProgram() + 1, juce::dontSendNotification);
 }
 
-void OpenSvarEditor::paint (juce::Graphics& g)
+void MainPanel::paint (juce::Graphics& g)
 {
     g.fillAll (SvarLookAndFeel::background);
 
@@ -338,11 +458,12 @@ void OpenSvarEditor::paint (juce::Graphics& g)
 
     drawPanel (tuningPanel, "Instrument & raga");
     drawPanel (soundPanel, "Sound");
+    drawPanel (taalPanel, "Taal player");
     drawPanel (dronePanel, "Tanpura drone");
     drawPanel (fxPanel, "Output");
 }
 
-void OpenSvarEditor::layoutKnobRow (juce::Rectangle<int> area, std::initializer_list<Knob*> knobs)
+void MainPanel::layoutKnobRow (juce::Rectangle<int> area, std::initializer_list<Knob*> knobs)
 {
     const int w = area.getWidth() / static_cast<int> (knobs.size());
     for (auto* k : knobs)
@@ -353,7 +474,7 @@ void OpenSvarEditor::layoutKnobRow (juce::Rectangle<int> area, std::initializer_
     }
 }
 
-void OpenSvarEditor::resized()
+void MainPanel::resized()
 {
     auto bounds = getLocalBounds();
     auto header = bounds.removeFromTop (64);
@@ -366,46 +487,95 @@ void OpenSvarEditor::resized()
 
     tuningPanel = bounds.removeFromTop (82);
     {
-        auto r = tuningPanel.reduced (12, 0).withTrimmedTop (26).withTrimmedBottom (10);
-        auto place = [&r] (Choice& c, int width)
-        {
-            auto cell = r.removeFromLeft (width);
-            r.removeFromLeft (14);
-            c.label.setBounds (cell.getX(), cell.getY() - 18, cell.getWidth(), 16);
-            c.box.setBounds (cell);
-        };
-        r.setY (r.getY() + 16);
-        r.setHeight (28);
-        place (instrument, 220);
-        place (tonic, 110);
-        place (raga, 250);
-        place (tuning, 180);
+        auto r = tuningPanel.reduced (12, 0).withTrimmedTop (42).withHeight (28);
+        auto take = [&r] (int width) { auto c = r.removeFromLeft (width); r.removeFromLeft (14); return c; };
+        placeChoice (instrument, take (220));
+        placeChoice (tonic, take (110));
+        placeChoice (raga, take (250));
+        placeChoice (tuning, take (180));
     }
 
     bounds.removeFromTop (10);
-    soundPanel = bounds.removeFromTop (150);
-    layoutKnobRow (soundPanel.reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (8),
+    soundPanel = bounds.removeFromTop (146);
+    layoutKnobRow (soundPanel.reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (6),
                    { &tone, &decay, &character, &sympathetic, &glide, &vibrato, &bendRange });
 
     bounds.removeFromTop (10);
-    auto row = bounds.removeFromTop (150);
+    taalPanel = bounds.removeFromTop (196);
+    {
+        auto inner = taalPanel.reduced (12, 0).withTrimmedTop (26).withTrimmedBottom (8);
+        taalDisplay.setBounds (inner.removeFromBottom (58).reduced (6, 0));
+        inner.removeFromBottom (4);
+
+        layoutKnobRow (inner.removeFromRight (330), { &taalTempo, &taalVariation, &taalLevel });
+
+        auto row1 = inner.withTrimmedTop (18).withHeight (28);
+        auto row2 = row1.translated (0, 50);
+        taalButton.setBounds (row1.removeFromLeft (130));
+        row1.removeFromLeft (10);
+        placeChoice (taal, row1.removeFromLeft (180));
+        row1.removeFromLeft (14);
+        placeChoice (taalDrum, row1.removeFromLeft (110));
+
+        row2.removeFromLeft (140);
+        placeChoice (taalMatra, row2.removeFromLeft (180));
+        row2.removeFromLeft (14);
+        placeChoice (taalSync, row2.removeFromLeft (110));
+    }
+
+    bounds.removeFromTop (10);
+    auto row = bounds.removeFromTop (146);
     dronePanel = row.removeFromLeft (row.getWidth() / 2 - 5);
     row.removeFromLeft (10);
     fxPanel = row;
 
     {
-        auto r = dronePanel.reduced (12, 0).withTrimmedTop (28).withTrimmedBottom (8);
+        auto r = dronePanel.reduced (12, 0).withTrimmedTop (28).withTrimmedBottom (6);
         auto left = r.removeFromLeft (150);
         droneButton.setBounds (left.removeFromTop (30));
-        left.removeFromTop (14);
+        left.removeFromTop (12);
         droneFirst.label.setBounds (left.removeFromTop (16));
         droneFirst.box.setBounds (left.removeFromTop (26).withWidth (110));
         layoutKnobRow (r, { &droneLevel, &droneSpeed });
     }
-    layoutKnobRow (fxPanel.reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (8), { &reverbMix, &reverbSize, &volume });
+    layoutKnobRow (fxPanel.reduced (8, 0).withTrimmedTop (26).withTrimmedBottom (6), { &reverbMix, &reverbSize, &volume });
 
     bounds.removeFromTop (6);
-    hint.setBounds (bounds.removeFromTop (40));
+    hint.setBounds (bounds.removeFromTop (36));
     bounds.removeFromTop (4);
     keyboard.setBounds (bounds);
+}
+
+//==============================================================================
+OpenSvarEditor::OpenSvarEditor (OpenSvarProcessor& p)
+    : juce::AudioProcessorEditor (p), processor (p), panel (p)
+{
+    // read before setResizeLimits(), which resizes (and so stores a scale) immediately
+    const float scale = juce::jlimit (0.6f, 2.0f, processor.getUiScale());
+
+    setLookAndFeel (&lnf);
+    addAndMakeVisible (panel);
+
+    // resizable at a fixed aspect ratio; the panel is scaled, not re-laid out
+    const double ratio = static_cast<double> (MainPanel::kWidth) / MainPanel::kHeight;
+    setResizable (true, true);
+    setResizeLimits (MainPanel::kWidth * 6 / 10, MainPanel::kHeight * 6 / 10,
+                     MainPanel::kWidth * 2, MainPanel::kHeight * 2);
+    if (auto* c = getConstrainer())
+        c->setFixedAspectRatio (ratio);
+
+    setSize (juce::roundToInt (MainPanel::kWidth * scale), juce::roundToInt (MainPanel::kHeight * scale));
+}
+
+OpenSvarEditor::~OpenSvarEditor()
+{
+    setLookAndFeel (nullptr);
+}
+
+void OpenSvarEditor::resized()
+{
+    const float scale = static_cast<float> (getWidth()) / static_cast<float> (MainPanel::kWidth);
+    panel.setTransform (juce::AffineTransform::scale (scale));
+    panel.setBounds (0, 0, MainPanel::kWidth, MainPanel::kHeight);
+    processor.setUiScale (scale);
 }

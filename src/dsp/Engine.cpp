@@ -246,6 +246,7 @@ void Engine::prepare (double sampleRate, int maxBlockSize)
     wind.prepare (fsr);
     sympathetic.prepare (fsr);
     drone.prepare (fsr);
+    taalPlayer.prepare (fsr);
 
     dryMono.assign (static_cast<size_t> (std::max (maxBlockSize, kControlBlock)), 0.0f);
     rng.seed (0xC0FFEEu);
@@ -263,6 +264,7 @@ void Engine::reset()
     wind.reset();
     sympathetic.reset();
     drone.reset();
+    taalPlayer.reset();
     heldNotes.clear();
     sustained.fill (false);
     for (int i = 0; i < 128; ++i)
@@ -638,6 +640,18 @@ void Engine::renderBlock (float* left, float* right, int numSamples)
     }
 
     drone.process (left, right, numSamples, params, tuning.getTonic(), params.tone);
+
+    TaalSettings ts2;
+    ts2.on = params.taalOn;
+    ts2.taal = std::clamp (params.taal, 0, kNumTaals - 1);
+    ts2.kind = params.taalDrum == 1 ? DrumKind::Dholak : DrumKind::Tabla;
+    ts2.level = params.taalLevel;
+    ts2.variation = params.taalVariation;
+    ts2.matrasPerQuarter = params.taalMatrasPerQuarter;
+    ts2.followHost = params.taalFollowHost;
+    ts2.freeTempo = params.taalTempo;
+    ts2.tonic = tuning.getTonic();
+    taalPlayer.process (left, right, numSamples, ts2);
 }
 
 } // namespace svar

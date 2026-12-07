@@ -58,6 +58,14 @@ juce::StringArray OpenSvarProcessor::ragaNames()
     return s;
 }
 
+juce::StringArray OpenSvarProcessor::taalNames()
+{
+    juce::StringArray s;
+    for (auto& t : svar::kTaals)
+        s.add (t.name);
+    return s;
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout OpenSvarProcessor::createLayout()
 {
     using namespace juce;
@@ -111,6 +119,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenSvarProcessor::createLay
                                                        NormalisableRange<float> (-36.0f, 6.0f), -3.0f,
                                                        AudioParameterFloatAttributes().withStringFromValueFunction (
                                                            [] (float v, int) { return String (v, 1) + " dB"; })));
+
+    // taal player
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::taalOn, 1 }, "Taal Player",
+                                                        StringArray { "Off", "On" }, 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::taal, 1 }, "Taal", taalNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::taalDrum, 1 }, "Taal Drum",
+                                                        StringArray { "Tabla", "Dholak" }, 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::taalMatra, 1 }, "Matra Length",
+                                                        StringArray { "1/2 note", "1/4 note", "1/8 note" }, 1));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::taalSync, 1 }, "Taal Sync",
+                                                        StringArray { "Follow host", "Free" }, 0));
+    NormalisableRange<float> tempoRange (30.0f, 300.0f);
+    tempoRange.setSkewForCentre (100.0f);
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::taalTempo, 1 }, "Taal Tempo", tempoRange, 100.0f,
+                                                       AudioParameterFloatAttributes().withStringFromValueFunction (
+                                                           [] (float v, int) { return String (roundToInt (v)) + " bpm"; })));
+    layout.add (unit (ParamIDs::taalLevel, "Taal Level", 0.7f, pct));
+    layout.add (unit (ParamIDs::taalVariation, "Taal Variation", 0.25f, pct));
     return layout;
 }
 
@@ -138,6 +164,14 @@ OpenSvarProcessor::OpenSvarProcessor()
     p.reverbMix   = get (ParamIDs::reverbMix);
     p.reverbSize  = get (ParamIDs::reverbSize);
     p.volume      = get (ParamIDs::volume);
+    p.taalOn        = get (ParamIDs::taalOn);
+    p.taal          = get (ParamIDs::taal);
+    p.taalDrum      = get (ParamIDs::taalDrum);
+    p.taalMatra     = get (ParamIDs::taalMatra);
+    p.taalSync      = get (ParamIDs::taalSync);
+    p.taalTempo     = get (ParamIDs::taalTempo);
+    p.taalLevel     = get (ParamIDs::taalLevel);
+    p.taalVariation = get (ParamIDs::taalVariation);
 }
 
 bool OpenSvarProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -177,6 +211,16 @@ svar::EngineParams OpenSvarProcessor::readParams() const
     e.droneLevel  = p.droneLevel->load();
     e.droneCycle  = p.droneSpeed->load();
     e.droneFirst  = juce::roundToInt (p.droneFirst->load());
+
+    e.taalOn        = p.taalOn->load() > 0.5f;
+    e.taal          = juce::roundToInt (p.taal->load());
+    e.taalDrum      = juce::roundToInt (p.taalDrum->load());
+    const int matra = juce::roundToInt (p.taalMatra->load());
+    e.taalMatrasPerQuarter = matra == 0 ? 0.5 : (matra == 2 ? 2.0 : 1.0);
+    e.taalFollowHost = p.taalSync->load() < 0.5f;
+    e.taalTempo     = p.taalTempo->load();
+    e.taalLevel     = p.taalLevel->load();
+    e.taalVariation = p.taalVariation->load();
     return e;
 }
 
@@ -212,6 +256,23 @@ void OpenSvarProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     keyboardState.processNextMidiBuffer (midi, 0, numSamples, true);
     engine.setParams (readParams());
 
+    // host tempo and song position, so the taal player locks to the DAW's timeline
+    svar::TransportInfo transport;
+    // the standalone app has no song position to follow: the taal player then runs freely
+    if (auto* hostPlayHead = wrapperType != wrapperType_Standalone ? getPlayHead() : nullptr)
+    {
+        if (const auto pos = hostPlayHead->getPosition())
+        {
+            const auto ppq = pos->getPpqPosition();
+            const auto bpm = pos->getBpm();
+            transport.valid = ppq.hasValue() && bpm.hasValue() && *bpm > 0.0;
+            transport.playing = pos->getIsPlaying();
+            transport.ppq = ppq.orFallback (0.0);
+            transport.bpm = bpm.orFallback (120.0);
+        }
+    }
+    engine.setTransport (transport);
+
     if (static_cast<int> (scratchL.size()) < numSamples)
     {
         // should not happen (hosts respect the prepared block size), but never crash
@@ -237,6 +298,9 @@ void OpenSvarProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     if (position < numSamples)
         engine.render (left + position, right + position, numSamples - position);
+
+    taalRunning.store (engine.isTaalRunning());
+    taalPosition.store (static_cast<float> (engine.getTaalPosition()));
 
     // reverb
     const float mix = p.reverbMix->load();
@@ -324,6 +388,7 @@ void OpenSvarProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto tree = state.copyState();
     tree.setProperty ("program", currentProgram, nullptr);
+    tree.setProperty ("uiScale", uiScale.load(), nullptr);
     if (auto xml = tree.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -336,6 +401,7 @@ void OpenSvarProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             auto tree = juce::ValueTree::fromXml (*xml);
             currentProgram = juce::jlimit (0, kNumPresets - 1, static_cast<int> (tree.getProperty ("program", 0)));
+            uiScale.store (juce::jlimit (0.6f, 2.0f, static_cast<float> (tree.getProperty ("uiScale", 0.9f))));
             state.replaceState (tree);
         }
     }

@@ -43,11 +43,30 @@ private:
     juce::AudioProcessorValueTreeState& state;
 };
 
-class OpenSvarEditor : public juce::AudioProcessorEditor, private juce::Timer
+/** The cycle of the current taal: vibhags, sam/tali/khali marks, bols and the playing matra. */
+class TaalDisplay : public juce::Component
 {
 public:
-    explicit OpenSvarEditor (OpenSvarProcessor&);
-    ~OpenSvarEditor() override;
+    explicit TaalDisplay (OpenSvarProcessor& p) : processor (p) {}
+
+    void paint (juce::Graphics&) override;
+    void refresh();
+
+private:
+    OpenSvarProcessor& processor;
+    int lastTaal = -1, lastMatra = -2;
+    bool lastOn = false, lastRunning = false;
+};
+
+/** All controls, laid out at a fixed logical size and scaled by the editor. */
+class MainPanel : public juce::Component, private juce::Timer
+{
+public:
+    static constexpr int kWidth = 960;
+    static constexpr int kHeight = 842;
+
+    explicit MainPanel (OpenSvarProcessor&);
+    ~MainPanel() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -69,27 +88,50 @@ private:
 
     void setupKnob (Knob&, const char* paramId, const juce::String& name);
     void setupChoice (Choice&, const char* paramId, const juce::String& name, const juce::StringArray& items);
+    void setupToggle (juce::ToggleButton&, std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>&,
+                      const char* paramId);
+    static void placeChoice (Choice&, juce::Rectangle<int> box);
     void timerCallback() override;
     void layoutKnobRow (juce::Rectangle<int> area, std::initializer_list<Knob*> knobs);
 
     OpenSvarProcessor& processor;
-    SvarLookAndFeel lnf;
 
     Choice instrument, tonic, raga, tuning, droneFirst;
+    Choice taal, taalDrum, taalMatra, taalSync;
     juce::ComboBox presetBox;
     juce::Label presetLabel;
 
     Knob tone, decay, character, sympathetic, glide, vibrato, bendRange;
     Knob droneLevel, droneSpeed, reverbMix, reverbSize, volume;
+    Knob taalTempo, taalVariation, taalLevel;
 
     juce::ToggleButton droneButton { "Tanpura drone" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> droneAttachment;
+    juce::ToggleButton taalButton { "Taal player" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> droneAttachment, taalAttachment;
 
+    TaalDisplay taalDisplay;
     juce::Label hint;
     SargamKeyboard keyboard;
 
-    juce::Rectangle<int> soundPanel, dronePanel, fxPanel, tuningPanel;
+    juce::Rectangle<int> soundPanel, dronePanel, fxPanel, tuningPanel, taalPanel;
     int lastInstrument = -1, lastTonic = -1, lastRaga = -1;
+    int tick = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainPanel)
+};
+
+class OpenSvarEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit OpenSvarEditor (OpenSvarProcessor&);
+    ~OpenSvarEditor() override;
+
+    void resized() override;
+
+private:
+    OpenSvarProcessor& processor;
+    SvarLookAndFeel lnf;
+    MainPanel panel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSvarEditor)
 };

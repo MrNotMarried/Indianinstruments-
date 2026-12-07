@@ -138,6 +138,23 @@ int main (int argc, char** argv)
         check (stats.finite && stats.rms() > 0.005, "tanpura drone plays by itself (rms " + String (stats.rms()) + ")");
     }
 
+    // 2b. taal player on its own (no playhead from this host => free tempo)
+    if (auto* taalOn = findParam (*plugin, "Taal Player"))
+    {
+        drone->setValueNotifyingHost (0.0f);
+        run (*plugin, 6.0, 512, 48000.0, nullptr); // let the drone fade
+        taalOn->setValueNotifyingHost (1.0f);
+        auto stats = run (*plugin, 4.0, 512, 48000.0, nullptr);
+        check (stats.finite && stats.rms() > 0.01 && stats.peak <= 1.0f,
+               "taal player plays without notes (rms " + String (stats.rms()) + ")");
+        taalOn->setValueNotifyingHost (0.0f);
+        drone->setValueNotifyingHost (1.0f); // the state test below expects it on
+    }
+    else
+    {
+        check (false, "Taal Player parameter exposed");
+    }
+
     // 3. state round trip
     {
         character->setValueNotifyingHost (0.83f);

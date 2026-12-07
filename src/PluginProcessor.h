@@ -27,6 +27,15 @@ namespace ParamIDs
     inline constexpr auto reverbMix   = "reverbMix";
     inline constexpr auto reverbSize  = "reverbSize";
     inline constexpr auto volume      = "volume";
+
+    inline constexpr auto taalOn        = "taalOn";
+    inline constexpr auto taal          = "taal";
+    inline constexpr auto taalDrum      = "taalDrum";
+    inline constexpr auto taalMatra     = "taalMatra";
+    inline constexpr auto taalSync      = "taalSync";
+    inline constexpr auto taalTempo     = "taalTempo";
+    inline constexpr auto taalLevel     = "taalLevel";
+    inline constexpr auto taalVariation = "taalVariation";
 }
 
 class OpenSvarProcessor : public juce::AudioProcessor
@@ -65,6 +74,15 @@ public:
     static juce::StringArray instrumentNames();
     static juce::StringArray tonicNames();
     static juce::StringArray ragaNames();
+    static juce::StringArray taalNames();
+
+    /** For the editor's beat display (written by the audio thread). */
+    bool isTaalRunning() const noexcept { return taalRunning.load(); }
+    float getTaalPosition() const noexcept { return taalPosition.load(); }
+
+    /** Editor size, remembered with the session. */
+    float getUiScale() const noexcept { return uiScale.load(); }
+    void setUiScale (float s) noexcept { uiScale.store (s); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -87,7 +105,13 @@ private:
         std::atomic<float>* glide = nullptr, *vibrato = nullptr, *bendRange = nullptr;
         std::atomic<float>* droneOn = nullptr, *droneLevel = nullptr, *droneSpeed = nullptr, *droneFirst = nullptr;
         std::atomic<float>* reverbMix = nullptr, *reverbSize = nullptr, *volume = nullptr;
+        std::atomic<float>* taalOn = nullptr, *taal = nullptr, *taalDrum = nullptr, *taalMatra = nullptr;
+        std::atomic<float>* taalSync = nullptr, *taalTempo = nullptr, *taalLevel = nullptr, *taalVariation = nullptr;
     } p;
+
+    std::atomic<bool> taalRunning { false };
+    std::atomic<float> taalPosition { 0.0f };
+    std::atomic<float> uiScale { 0.9f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSvarProcessor)
 };

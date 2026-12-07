@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Drum.h"
+#include "Taal.h"
 #include "Tuning.h"
 #include "Voices.h"
 
@@ -47,6 +48,15 @@ struct EngineParams
     float droneLevel = 0.5f;
     float droneCycle = 4.5f; // seconds per Pa-Sa-Sa-Sa cycle
     int droneFirst = 0;      // 0 Pa, 1 Ma, 2 Ni, 3 Sa
+
+    bool taalOn = false;
+    int taal = 0;            // index into kTaals
+    int taalDrum = 0;        // 0 tabla, 1 dholak
+    float taalLevel = 0.7f;
+    float taalVariation = 0.25f;
+    double taalMatrasPerQuarter = 1.0;
+    bool taalFollowHost = true;
+    double taalTempo = 100.0; // used when not following the host
 };
 
 //==============================================================================
@@ -110,6 +120,13 @@ public:
     void sustainPedal (bool down);
     void allNotesOff();
 
+    /** Host tempo and song position at the start of the next block. */
+    void setTransport (const TransportInfo& t) noexcept { taalPlayer.setTransport (t); }
+
+    bool isTaalRunning() const noexcept { return taalPlayer.isRunning(); }
+    double getTaalPosition() const noexcept { return taalPlayer.getCyclePosition(); }
+    TaalPlayer& getTaalPlayer() noexcept { return taalPlayer; }
+
     /** Renders and ADDS into the two output channels. */
     void render (float* left, float* right, int numSamples);
 
@@ -140,6 +157,7 @@ private:
 
     SympatheticBank sympathetic;
     TanpuraDrone drone;
+    TaalPlayer taalPlayer;
 
     // which (snapped) note each incoming MIDI note started, for matching note-offs
     std::array<int, 128> noteMap {};

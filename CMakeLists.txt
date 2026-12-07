@@ -18,7 +18,8 @@ option(OPENSVAR_BUILD_TESTS  "Build the headless DSP tests" ON)
 # The DSP engine is plain C++ with no dependencies, so it can be tested anywhere.
 add_library(opensvar_dsp STATIC
     src/dsp/Engine.cpp
-    src/dsp/Drum.cpp)
+    src/dsp/Drum.cpp
+    src/dsp/Taal.cpp)
 target_include_directories(opensvar_dsp PUBLIC src)
 set_target_properties(opensvar_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

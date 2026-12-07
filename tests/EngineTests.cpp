@@ -359,6 +359,191 @@ void testInstrumentSwitchMidNote()
     CHECK (allFinite (s.out), "NaN after switching");
 }
 
+
+//==============================================================================
+/** Drives the engine block by block with a fake host transport. */
+struct HostSim
+{
+    Session session;
+    TransportInfo t;
+    std::vector<StrokeEvent> log;
+
+    HostSim (EngineParams p, double bpm, double startPpq, bool playing = true)
+        : session (p)
+    {
+        t.valid = true;
+        t.playing = playing;
+        t.bpm = bpm;
+        t.ppq = startPpq;
+        session.engine.getTaalPlayer().log = &log;
+    }
+
+    void run (double seconds, int block = 512, double ppqError = 0.0)
+    {
+        const int blocks = static_cast<int> (seconds * session.sr / block);
+        for (int b = 0; b < blocks; ++b)
+        {
+            session.engine.setTransport (t);
+            session.run (static_cast<double> (block) / session.sr);
+            if (t.playing)
+                t.ppq += block * t.bpm / 60.0 / session.sr + ppqError;
+        }
+    }
+};
+
+EngineParams taalParams (int taal, float variation)
+{
+    auto p = paramsFor (Instrument::Sitar);
+    p.taalOn = true;
+    p.taal = taal;
+    p.taalVariation = variation;
+    return p;
+}
+
+void testTaal()
+{
+    std::printf ("taal player\n");
+
+    // every theka parses, matra counts match the names, vibhag markers line up
+    for (int i = 0; i < kNumTaals; ++i)
+    {
+        const auto& t = getParsedTaal (i);
+        const std::string name = kTaals[i].name;
+        const int expected = std::stoi (name.substr (name.find ('(') + 1));
+        CHECK (t.length() == expected, "%s has %d matras", kTaals[i].name, t.length());
+        CHECK (t.markers.size() == t.vibhagStarts.size(), "%s marker count", kTaals[i].name);
+        for (const auto& word : { std::string (kTaals[i].theka) })
+        {
+            std::string tok;
+            for (char c : word + " ")
+            {
+                if (c == ' ' || c == '.' || c == '|')
+                {
+                    CHECK (tok.empty() || tok == "-" || bolIndexFromName (tok) >= 0, "%s: unknown bol '%s'", kTaals[i].name, tok.c_str());
+                    tok.clear();
+                }
+                else
+                    tok += c;
+            }
+        }
+    }
+
+    // free-running at 120 bpm, one matra per beat: Teentaal theka exactly on the grid
+    {
+        auto p = taalParams (0, 0.0f);
+        p.taalFollowHost = false;
+        p.taalTempo = 120.0;
+        Session s (p);
+        std::vector<StrokeEvent> log;
+        s.engine.getTaalPlayer().log = &log;
+        s.run (8.0 - 0.001);
+        CHECK (log.size() == 16, "free Teentaal: %zu strokes in one cycle", log.size());
+        const auto& theka = getParsedTaal (0);
+        for (size_t i = 0; i < log.size() && i < 16; ++i)
+        {
+            CHECK (std::abs (log[i].matra - static_cast<double> (i)) < 1e-9, "stroke %zu at matra %f", i, log[i].matra);
+            CHECK (log[i].bol == theka.matras[i].strokes[0], "stroke %zu bol %d", i, log[i].bol);
+        }
+        CHECK (allFinite (s.out) && rms (s.out, 0.0, 8.0) > 0.01f, "taal audible (rms %f)", rms (s.out, 0.0, 8.0));
+        CHECK (peak (s.out) < 1.0f, "taal peak %f", peak (s.out));
+    }
+
+    // host sync: starting mid-cycle at ppq 3.5, the first stroke is matra 4 (Dha), on time
+    {
+        HostSim h (taalParams (0, 0.0f), 100.0, 3.5);
+        h.run (1.0);
+        CHECK (! h.log.empty() && std::abs (h.log[0].matra - 4.0) < 1e-9, "first synced stroke at %f",
+               h.log.empty() ? -1.0 : h.log[0].matra);
+        CHECK (! h.log.empty() && h.log[0].bol == 9, "first synced stroke should be Dha");
+
+        // find the onset in the audio: the stroke is due 0.5 beat = 0.3 s after the start
+        size_t onset = 0;
+        for (size_t i = 0; i < h.session.out.size(); ++i)
+            if (std::abs (h.session.out.l[i]) > 1.0e-4f) { onset = i; break; }
+        const double onsetMs = 1000.0 * static_cast<double> (onset) / h.session.sr;
+        CHECK (onsetMs > 299.0 && onsetMs < 303.0, "synced onset at %.2f ms, expected 300-301.5 ms", onsetMs);
+    }
+
+    // a loop in the host (jump back to bar 1) plays sam immediately, without doubling
+    {
+        HostSim h (taalParams (0, 0.0f), 120.0, 0.0);
+        h.run (3.9);   // up to ppq 7.8
+        const size_t before = h.log.size();
+        h.t.ppq = 0.0; // loop back
+        h.run (0.2);
+        CHECK (h.log.size() > before && std::abs (h.log[before].matra) < 1e-9 && h.log[before].bol == 9,
+               "loop restart should play Dha on sam");
+        CHECK (before == 8, "8 strokes before the loop, got %zu", before);
+    }
+
+    // stopped transport: silence
+    {
+        HostSim h (taalParams (0, 0.5f), 120.0, 0.0, false);
+        h.run (2.0);
+        CHECK (h.log.empty(), "stopped host should not play (%zu strokes)", h.log.size());
+        CHECK (rms (h.session.out, 0.0, 2.0) < 1.0e-6f, "stopped host should be silent");
+    }
+
+    // host clock drifting against ours: no double or missing strokes
+    for (double drift : { 0.0004, -0.0004 })
+    {
+        HostSim h (taalParams (4, 0.0f), 97.0, 0.0);
+        h.run (20.0, 333, drift);
+        bool increasing = true;
+        for (size_t i = 1; i < h.log.size(); ++i)
+            increasing = increasing && h.log[i].matra > h.log[i - 1].matra;
+        CHECK (increasing, "strokes must stay strictly ordered with drift %f", drift);
+        const double lastPpq = h.t.ppq;
+        const size_t expected = static_cast<size_t> (std::floor (lastPpq - 1e-9)) + 1; // Keherwa: one stroke per matra
+        CHECK (h.log.size() == expected || h.log.size() + 1 == expected, "drift %f: %zu strokes, expected ~%zu",
+               drift, h.log.size(), expected);
+    }
+
+    // variation: deterministic, adds strokes, and puts a tihai before sam
+    {
+        HostSim a (taalParams (0, 1.0f), 120.0, 0.0), b (taalParams (0, 1.0f), 120.0, 0.0);
+        a.run (16.0);
+        b.run (16.0, 256);
+        // compare the two full cycles; the run ends right at the next sam, where rounding decides inclusion
+        auto firstTwoCycles = [] (const std::vector<StrokeEvent>& log)
+        {
+            std::vector<StrokeEvent> out;
+            for (const auto& e : log)
+                if (e.matra < 31.5)
+                    out.push_back (e);
+            return out;
+        };
+        const auto la = firstTwoCycles (a.log), lb = firstTwoCycles (b.log);
+        bool same = la.size() == lb.size();
+        for (size_t i = 0; same && i < la.size(); ++i)
+            same = std::abs (la[i].matra - lb[i].matra) < 1e-9 && la[i].bol == lb[i].bol;
+        CHECK (same, "variation must be identical on every play (%zu vs %zu strokes)", a.log.size(), b.log.size());
+        CHECK (a.log.size() > 40, "variation should add strokes (%zu in 2 cycles)", a.log.size());
+
+        int tihaiRa = 0;
+        for (const auto& e : a.log)
+            if (e.matra >= 28.0 && e.matra < 32.0 && e.bol == 11)
+                ++tihaiRa;
+        CHECK (tihaiRa == 3, "tihai before the 3rd sam should contain three TitRaKeTa (Ra count %d)", tihaiRa);
+    }
+
+    // everything at once stays clean
+    {
+        auto p = taalParams (1, 0.8f);
+        p.droneOn = true;
+        p.taalDrum = 1;
+        p.taalMatrasPerQuarter = 2.0;
+        HostSim h (p, 140.0, -1.0);
+        for (int i = 0; i < 30; ++i)
+        {
+            h.session.engine.noteOn (55 + (i * 5) % 17, 1.0f);
+            h.run (0.1);
+        }
+        CHECK (allFinite (h.session.out), "taal + drone + sitar NaN");
+        CHECK (peak (h.session.out) < 1.6f, "taal + drone + sitar too loud: %f", peak (h.session.out));
+    }
+}
+
 //==============================================================================
 void renderDemos (const std::string& dir)
 {
@@ -405,6 +590,45 @@ void renderDemos (const std::string& dir)
         std::string name = kInstrumentNames[i];
         writeWav (dir + "/" + name + ".wav", s.out);
     }
+
+    // taal player demos: free tempo, with variation so the tihai appears
+    struct TaalDemo { const char* file; int taal; int drum; double bpm; double mpq; float variation; bool sitar; };
+    const TaalDemo taalDemos[] = {
+        { "Taal-Teentaal", 0, 0, 160.0, 1.0, 0.6f, false },
+        { "Taal-Keherwa-Dholak", 4, 1, 100.0, 2.0, 0.6f, false },
+        { "Taal-Rupak-with-Sitar", 3, 0, 150.0, 1.0, 0.4f, true },
+    };
+    for (const auto& d : taalDemos)
+    {
+        auto p = paramsFor (Instrument::Sitar);
+        p.raga = 2;
+        p.taalOn = true;
+        p.taal = d.taal;
+        p.taalDrum = d.drum;
+        p.taalFollowHost = false;
+        p.taalTempo = d.bpm;
+        p.taalMatrasPerQuarter = d.mpq;
+        p.taalVariation = d.variation;
+        p.droneOn = d.sitar;
+        p.droneLevel = 0.3f;
+        Session s (p);
+        const double cycleSeconds = getParsedTaal (d.taal).length() / d.mpq * 60.0 / d.bpm;
+        if (d.sitar)
+        {
+            const int phrase[] = { 59, 62, 64, 66, 64, 62, 60, 62, 64, 66, 69, 71, 72, 71, 69, 66, 64, 62 };
+            for (int note : phrase)
+            {
+                s.engine.noteOn (note, 0.85f);
+                s.run (cycleSeconds * 4.0 / 18.0);
+            }
+        }
+        else
+        {
+            s.run (cycleSeconds * 4.0);
+        }
+        s.run (1.5);
+        writeWav (dir + "/" + d.file + ".wav", s.out);
+    }
 }
 } // namespace
 
@@ -417,6 +641,7 @@ int main (int argc, char** argv)
     testDrums();
     testDroneAndSampleRates();
     testInstrumentSwitchMidNote();
+    testTaal();
 
     if (argc > 1)
         renderDemos (argv[1]);
