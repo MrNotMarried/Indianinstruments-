@@ -141,6 +141,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenSvarProcessor::createLay
     layout.add (unit (ParamIDs::taalVariation, "Taal Variation", 0.25f, pct));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::acoustic, 2 }, "Sound Source",
                                                         StringArray { "Modelled", "Acoustic" }, 1));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::lockSa, 3 }, "Lock Sa",
+                                                        StringArray { "Off", "On" }, 0));
     return layout;
 }
 
@@ -151,6 +153,7 @@ OpenSvarProcessor::OpenSvarProcessor()
 {
     auto get = [this] (const char* id) { return state.getRawParameterValue (id); };
     p.acoustic    = get (ParamIDs::acoustic);
+    p.lockSa      = get (ParamIDs::lockSa);
     p.instrument  = get (ParamIDs::instrument);
     p.tonic       = get (ParamIDs::tonic);
     p.raga        = get (ParamIDs::raga);
@@ -190,12 +193,22 @@ void OpenSvarProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     const int maxBlock = std::max (samplesPerBlock, 4096);
     engine.setParams (readParams());
     engine.prepare (sampleRate, maxBlock);
+    fillCommands.store (0);
+    taalFillPending.store (false);
+    taalRunning.store (false);
     reverb.setSampleRate (sampleRate);
     reverb.reset();
     outputGain.reset (sampleRate, 0.05);
     outputGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (p.volume->load()));
     scratchL.assign (static_cast<size_t> (maxBlock), 0.0f);
     scratchR.assign (static_cast<size_t> (maxBlock), 0.0f);
+}
+
+void OpenSvarProcessor::releaseResources()
+{
+    taalRunning.store (false);
+    taalFillPending.store (false);
+    clearTaalFill();
 }
 
 svar::EngineParams OpenSvarProcessor::readParams() const
@@ -230,6 +243,18 @@ svar::EngineParams OpenSvarProcessor::readParams() const
     return e;
 }
 
+void OpenSvarProcessor::requestTaalFill() noexcept
+{
+    if (isTaalRunning())
+        fillCommands.fetch_or (requestFill);
+}
+
+void OpenSvarProcessor::clearTaalFill() noexcept
+{
+    // Discard requests from the previous preset. A subsequent click can share the next block.
+    fillCommands.store (clearFill);
+}
+
 void OpenSvarProcessor::handleMidi (const juce::MidiMessage& m)
 {
     if (m.isNoteOn())
@@ -244,6 +269,8 @@ void OpenSvarProcessor::handleMidi (const juce::MidiMessage& m)
         engine.sustainPedal (false);
     else if (m.isControllerOfType (1))
         engine.modWheel (static_cast<float> (m.getControllerValue()) / 127.0f);
+    else if (m.isControllerOfType (80) && m.getControllerValue() == 127)
+        engine.requestFillToSam();
     else if (m.isAllNotesOff() || m.isAllSoundOff())
         engine.allNotesOff();
 }
@@ -278,6 +305,11 @@ void OpenSvarProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
     engine.setTransport (transport);
+    const auto commands = fillCommands.exchange (0);
+    if ((commands & clearFill) != 0)
+        engine.cancelTaalFill();
+    if ((commands & requestFill) != 0)
+        engine.requestFillToSam();
 
     if (static_cast<int> (scratchL.size()) < numSamples)
     {
@@ -306,6 +338,7 @@ void OpenSvarProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         engine.render (left + position, right + position, numSamples - position);
 
     taalRunning.store (engine.isTaalRunning());
+    taalFillPending.store (engine.isFillQueued());
     taalPosition.store (static_cast<float> (engine.getTaalPosition()));
 
     // reverb
@@ -365,6 +398,7 @@ void OpenSvarProcessor::setCurrentProgram (int index)
     if (! juce::isPositiveAndBelow (index, kNumPresets) || index == currentProgram)
         return;
 
+    clearTaalFill();
     const bool wasAccompaniment = kPresets[currentProgram].acousticTeentaal;
     currentProgram = index;
     const auto& pr = kPresets[index];
@@ -376,7 +410,8 @@ void OpenSvarProcessor::setCurrentProgram (int index)
     };
 
     set (ParamIDs::instrument, static_cast<float> (pr.instrument));
-    set (ParamIDs::tonic, static_cast<float> (pr.tonic));
+    if (p.lockSa->load() < 0.5f)
+        set (ParamIDs::tonic, static_cast<float> (pr.tonic));
     set (ParamIDs::raga, static_cast<float> (pr.raga));
     set (ParamIDs::tuning, pr.just ? 1.0f : 0.0f);
     set (ParamIDs::tone, pr.tone);
@@ -428,15 +463,19 @@ void OpenSvarProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto tree = juce::ValueTree::fromXml (*xml);
             currentProgram = juce::jlimit (0, kNumPresets - 1, static_cast<int> (tree.getProperty ("program", 0)));
             uiScale.store (juce::jlimit (0.6f, 2.0f, static_cast<float> (tree.getProperty ("uiScale", 0.9f))));
-            // Sessions saved before the sample bank used the physical models throughout.
-            if (! tree.getChildWithProperty ("id", ParamIDs::acoustic).isValid())
+            // Older sessions used the physical models before 0.2 and unlocked Sa before 0.3.
+            for (const auto* id : { ParamIDs::acoustic, ParamIDs::lockSa })
             {
-                juce::ValueTree source ("PARAM");
-                source.setProperty ("id", ParamIDs::acoustic, nullptr);
-                source.setProperty ("value", 0.0f, nullptr);
-                tree.appendChild (source, nullptr);
+                if (! tree.getChildWithProperty ("id", id).isValid())
+                {
+                    juce::ValueTree parameter ("PARAM");
+                    parameter.setProperty ("id", id, nullptr);
+                    parameter.setProperty ("value", 0.0f, nullptr);
+                    tree.appendChild (parameter, nullptr);
+                }
             }
             state.replaceState (tree);
+            clearTaalFill();
         }
     }
 }

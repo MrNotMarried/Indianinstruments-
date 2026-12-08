@@ -129,6 +129,9 @@ public:
     /** Host tempo and song position at the start of the next block. */
     void setTransport (const TransportInfo& t) noexcept { taalPlayer.setTransport (t); }
 
+    void requestFillToSam() noexcept { taalPlayer.requestFillToSam(); }
+    void cancelTaalFill() noexcept { taalPlayer.cancelFill(); }
+    bool isFillQueued() const noexcept { return taalPlayer.isFillQueued(); }
     bool isTaalRunning() const noexcept { return taalPlayer.isRunning(); }
     double getTaalPosition() const noexcept { return taalPlayer.getCyclePosition(); }
     TaalPlayer& getTaalPlayer() noexcept { return taalPlayer; }

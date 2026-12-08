@@ -106,9 +106,11 @@ private:
     Knob droneLevel, droneSpeed, reverbMix, reverbSize, volume;
     Knob taalTempo, taalVariation, taalLevel;
 
+    juce::ToggleButton lockSaButton { "Lock Sa" };
     juce::ToggleButton droneButton { "Tanpura drone" };
     juce::ToggleButton taalButton { "Taal player" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> droneAttachment, taalAttachment;
+    juce::TextButton fillButton { "Fill to next Sam" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockSaAttachment, droneAttachment, taalAttachment;
 
     TaalDisplay taalDisplay;
     juce::Label hint;
@@ -117,6 +119,7 @@ private:
     juce::Rectangle<int> soundPanel, dronePanel, fxPanel, tuningPanel, taalPanel;
     int lastInstrument = -1, lastTonic = -1, lastRaga = -1;
     bool lastAcoustic = false;
+    bool fillWasPending = false;
     int tick = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainPanel)
@@ -134,6 +137,7 @@ private:
     OpenSvarProcessor& processor;
     SvarLookAndFeel lnf;
     MainPanel panel;
+    juce::TooltipWindow tooltips { this, 650 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OpenSvarEditor)
 };

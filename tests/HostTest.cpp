@@ -37,7 +37,7 @@ AudioProcessorParameter* findParam (AudioPluginInstance& p, const String& name)
 
 void testLegacyState (AudioPluginInstance& plugin, AudioProcessorParameter& source,
                       AudioProcessorParameter& instrument, AudioProcessorParameter& character,
-                      AudioProcessorParameter& drone)
+                      AudioProcessorParameter& drone, AudioProcessorParameter& lockSa)
 {
     const auto legacy = parseXML (legacyStateXml);
     check (legacy != nullptr, "v0.1 state fixture parses");
@@ -55,9 +55,11 @@ void testLegacyState (AudioPluginInstance& plugin, AudioProcessorParameter& sour
     source.setValueNotifyingHost (1.0f);
     MemoryBlock acousticSession;
     plugin.getStateInformation (acousticSession);
+    lockSa.setValueNotifyingHost (1.0f);
     check (source.getValue() > 0.5f, "Acoustic active before opening v0.1 session");
     plugin.setStateInformation (legacySession.getData(), static_cast<int> (legacySession.getSize()));
     check (source.getValue() < 0.5f, "opening v0.1 session switches Acoustic to Modelled");
+    check (lockSa.getValue() < 0.5f, "opening a session without Lock Sa restores its unlocked behaviour");
     check (instrument.getCurrentValueAsText() == "Sarod", "v0.1 Sarod instrument restored");
     check (std::abs (character.getValue() - 0.375f) < 0.001f, "v0.1 custom Character restored");
     check (drone.getValue() > 0.5f, "v0.1 drone switch restored");
@@ -110,6 +112,61 @@ Stats run (AudioPluginInstance& plugin, double seconds, int blockSize, double ra
     }
     return s;
 }
+void testFillController (VST3PluginFormat& format, const PluginDescription& desc)
+{
+    constexpr double rate = 24000.0;
+    constexpr int block = 128;
+    std::array<std::unique_ptr<AudioPluginInstance>, 2> instances;
+    for (auto& instance : instances)
+    {
+        String error;
+        instance = format.createInstanceFromDescription (desc, rate, block, error);
+        if (! instance)
+        {
+            check (false, "create instance for fill comparison: " + error);
+            return;
+        }
+        instance->setPlayConfigDetails (0, 2, rate, block);
+        for (const auto& setting : std::initializer_list<std::pair<String, float>> {
+                { "Taal Player", 1.0f }, { "Taal", 5.0f / 6.0f }, // Dadra
+                { "Taal Variation", 0.0f }, { "Reverb Mix", 0.0f } })
+        {
+            auto* param = findParam (*instance, setting.first);
+            if (! param)
+            {
+                check (false, "missing " + setting.first + " for fill comparison");
+                return;
+            }
+            param->setValueNotifyingHost (setting.second);
+        }
+        instance->prepareToPlay (rate, block);
+    }
+
+    // At 100 BPM, the last two matras of Dadra start at 2.4 s and land at 3.6 s.
+    AudioBuffer<float> buffers[] { { 2, block }, { 2, block } };
+    float beforePickup = 0.0f, insidePickup = 0.0f;
+    for (int start = 0; start < static_cast<int> (rate * 3.6); start += block)
+    {
+        for (int take = 0; take < 2; ++take)
+        {
+            MidiBuffer midi;
+            if (start == block)
+                midi.addEvent (MidiMessage::controllerEvent (1, 80, take == 0 ? 0 : 127), 37);
+            buffers[take].clear();
+            instances[static_cast<size_t> (take)]->processBlock (buffers[take], midi);
+        }
+        for (int i = 0; i < block; ++i)
+        {
+            const float difference = std::abs (buffers[0].getSample (0, i) - buffers[1].getSample (0, i));
+            auto& peak = start + i < static_cast<int> (rate * 2.39) ? beforePickup : insidePickup;
+            peak = jmax (peak, difference);
+        }
+    }
+    check (beforePickup < 0.00001f, "MIDI cue leaves the groove intact before the fill");
+    check (insidePickup > 0.01f, "MIDI CC 80 plays an audible pickup through the VST3");
+    for (auto& instance : instances)
+        instance->releaseResources();
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -149,11 +206,16 @@ int main (int argc, char** argv)
     auto* source = findParam (*plugin, "Sound Source");
     check (source != nullptr && source->getNumSteps() == 2 && source->getValue() > 0.5f, "new instances use Acoustic");
     auto* character = findParam (*plugin, "Character");
+    auto* lockSa = findParam (*plugin, "Lock Sa");
+    auto* tonic = findParam (*plugin, "Sa (Tonic)");
+    check (lockSa != nullptr && lockSa->getNumSteps() == 2 && lockSa->getValue() < 0.5f,
+           "new instances expose Lock Sa and start unlocked");
+    check (tonic != nullptr, "Sa parameter is exposed");
     check (instrument != nullptr && drone != nullptr && character != nullptr, "expected parameters are exposed");
     std::cout << "parameters: " << plugin->getParameters().size() << ", programs: " << plugin->getNumPrograms() << std::endl;
 
-    if (source != nullptr && instrument != nullptr && character != nullptr && drone != nullptr)
-        testLegacyState (*plugin, *source, *instrument, *character, *drone);
+    if (source != nullptr && instrument != nullptr && character != nullptr && drone != nullptr && lockSa != nullptr)
+        testLegacyState (*plugin, *source, *instrument, *character, *drone, *lockSa);
 
     if (argc == 3 && String (argv[2]) == "--legacy-state-only")
     {
@@ -163,6 +225,7 @@ int main (int argc, char** argv)
     }
 
     // 1. every instrument makes sound
+    testFillController (format, desc);
     const int numInstruments = instrument != nullptr ? instrument->getNumSteps() : 0;
     check (numInstruments == 9, "nine instruments (got " + String (numInstruments) + ")");
     for (int i = 0; i < numInstruments; ++i)
@@ -238,6 +301,37 @@ int main (int argc, char** argv)
         check (plugin->getProgramName (i).isNotEmpty(), "program " + String (i) + " has a name");
     }
     std::cout << "  program " << plugin->getCurrentProgram() << " = " << plugin->getProgramName (plugin->getCurrentProgram()) << std::endl;
+
+    if (lockSa != nullptr && tonic != nullptr)
+    {
+        auto playBlock = [&] { run (*plugin, 0.02, 512, 48000.0, nullptr); };
+        const auto changePreset = [&] (int index)
+        {
+            plugin->setCurrentProgram (index);
+            playBlock();
+        };
+        lockSa->setValueNotifyingHost (1.0f);
+        tonic->setValueNotifyingHost (5.0f / 11.0f); // singer's Sa is F
+        playBlock();
+        changePreset (8); // Bansuri - Bhupali normally selects E
+        check (instrument->getCurrentValueAsText() == "Bansuri", "locked Sa still changes the instrument");
+        check (tonic->getCurrentValueAsText() == "F", "selecting a different preset keeps the singer's Sa");
+        tonic->setValueNotifyingHost (7.0f / 11.0f); // a deliberate change while locked
+        playBlock();
+        changePreset (plugin->getNumPrograms() - 1);
+        check (tonic->getCurrentValueAsText() == "G", "accompaniment preset honours a manually updated locked Sa");
+
+        MemoryBlock saved;
+        plugin->getStateInformation (saved);
+        lockSa->setValueNotifyingHost (0.0f);
+        playBlock();
+        changePreset (8);
+        check (tonic->getCurrentValueAsText() == "E", "unlocked presets select their authored Sa");
+        plugin->setStateInformation (saved.getData(), (int) saved.getSize());
+        check (lockSa->getValue() > 0.5f && tonic->getCurrentValueAsText() == "G", "session restores Lock Sa and tonic together");
+        changePreset (4);
+        check (tonic->getCurrentValueAsText() == "G", "reopened session keeps its locked Sa across preset changes");
+    }
 
     // 5. hostile block sizes, sample rates, automation every block
     for (double rate : { 44100.0, 96000.0 })

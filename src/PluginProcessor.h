@@ -12,6 +12,7 @@ namespace ParamIDs
     inline constexpr auto instrument  = "instrument";
     inline constexpr auto acoustic    = "acoustic";
     inline constexpr auto tonic       = "tonic";
+    inline constexpr auto lockSa      = "lockSa";
     inline constexpr auto raga        = "raga";
     inline constexpr auto tuning      = "tuning";
     inline constexpr auto tone        = "tone";
@@ -46,7 +47,7 @@ public:
     ~OpenSvarProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -80,6 +81,8 @@ public:
     /** For the editor's beat display (written by the audio thread). */
     bool isTaalRunning() const noexcept { return taalRunning.load(); }
     float getTaalPosition() const noexcept { return taalPosition.load(); }
+    void requestTaalFill() noexcept;
+    bool isTaalFillPending() const noexcept { return taalFillPending.load(); }
 
     /** Editor size, remembered with the session. */
     float getUiScale() const noexcept { return uiScale.load(); }
@@ -89,6 +92,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     svar::EngineParams readParams() const;
     void handleMidi (const juce::MidiMessage& m);
+    void clearTaalFill() noexcept;
 
     juce::AudioProcessorValueTreeState state;
     juce::MidiKeyboardState keyboardState;
@@ -102,6 +106,7 @@ private:
     struct Cached
     {
         std::atomic<float>* acoustic = nullptr;
+        std::atomic<float>* lockSa = nullptr;
         std::atomic<float>* instrument = nullptr, *tonic = nullptr, *raga = nullptr, *tuning = nullptr;
         std::atomic<float>* tone = nullptr, *decay = nullptr, *character = nullptr, *sympathetic = nullptr;
         std::atomic<float>* glide = nullptr, *vibrato = nullptr, *bendRange = nullptr;
@@ -112,6 +117,9 @@ private:
     } p;
 
     std::atomic<bool> taalRunning { false };
+    enum FillCommand : unsigned { requestFill = 1, clearFill = 2 };
+    std::atomic<unsigned> fillCommands { 0 };
+    std::atomic<bool> taalFillPending { false };
     std::atomic<float> taalPosition { 0.0f };
     std::atomic<float> uiScale { 0.9f };
 

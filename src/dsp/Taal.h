@@ -4,6 +4,7 @@
 
 #include "Drum.h"
 
+#include <optional>
 #include <string>
 
 namespace svar
@@ -103,6 +104,11 @@ public:
     /** Call once per host block, before rendering it. */
     void setTransport (const TransportInfo& t) noexcept;
 
+    /** Audio-thread command. Quantised against the clock of the next rendered sample. */
+    void requestFillToSam() noexcept { fillRequested = true; }
+    void cancelFill() noexcept { fillRequested = false; fillSam.reset(); }
+    bool isFillQueued() const noexcept { return fillSam.has_value(); }
+
     /** Renders (adds) numSamples <= kMaxBlock samples. */
     void process (float* left, float* right, int numSamples, const TaalSettings& s);
 
@@ -141,6 +147,11 @@ private:
     double lastEnd = 0.0;
     bool running = false, wasOn = false, wasFollowingHost = false;
     double cyclePosition = 0.0;
+    bool fillRequested = false;
+    std::optional<int64_t> fillSam; // absolute matra of the one-shot landing
+    int lastTaal = -1;
+    double lastMatrasPerQuarter = 1.0;
+    DrumKind lastKind = DrumKind::Tabla;
 
     std::array<float, kMaxBlock> tmpL {}, tmpR {};
 };

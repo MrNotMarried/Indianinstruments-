@@ -272,6 +272,9 @@ MainPanel::MainPanel (OpenSvarProcessor& p)
     setupChoice (instrument, ParamIDs::instrument, "Instrument", OpenSvarProcessor::instrumentNames());
     setupChoice (source, ParamIDs::acoustic, "Sound source", { "Modelled", "Acoustic" });
     setupChoice (tonic, ParamIDs::tonic, "Sa (tonic)", OpenSvarProcessor::tonicNames());
+    setupToggle (lockSaButton, lockSaAttachment, ParamIDs::lockSa);
+    lockSaButton.setTooltip ("Keep the current Sa when changing presets. You can still choose a new tonic.");
+    lockSaButton.setDescription (lockSaButton.getTooltip());
     setupChoice (raga, ParamIDs::raga, "Raga / scale lock", OpenSvarProcessor::ragaNames());
     setupChoice (tuning, ParamIDs::tuning, "Tuning", { "Equal (12-TET)", "Shruti (Just)" });
     setupChoice (droneFirst, ParamIDs::droneFirst, "First string", { "Pa", "Ma", "Ni", "Sa" });
@@ -334,6 +337,13 @@ MainPanel::MainPanel (OpenSvarProcessor& p)
     setupToggle (droneButton, droneAttachment, ParamIDs::droneOn);
     setupToggle (taalButton, taalAttachment, ParamIDs::taalOn);
 
+    fillButton.setTooltip ("While the taal plays, cue a pickup into the next first beat of the cycle (sam). "
+                           "To cue it from a MIDI region, set CC 80 to 127.");
+    fillButton.setDescription (fillButton.getTooltip());
+    fillButton.setColour (juce::TextButton::buttonColourId, SvarLookAndFeel::maroon);
+    fillButton.setColour (juce::TextButton::textColourOffId, SvarLookAndFeel::cream);
+    fillButton.onClick = [this] { processor.requestTaalFill(); };
+    addAndMakeVisible (fillButton);
     addAndMakeVisible (taalDisplay);
 
     hint.setColour (juce::Label::textColourId, SvarLookAndFeel::cream.withAlpha (0.85f));
@@ -404,6 +414,15 @@ void MainPanel::placeChoice (Choice& c, juce::Rectangle<int> box)
 void MainPanel::timerCallback()
 {
     taalDisplay.refresh();
+
+    const bool pending = processor.isTaalFillPending();
+    const bool taalOn = processor.getState().getRawParameterValue (ParamIDs::taalOn)->load() > 0.5f;
+    fillButton.setEnabled (taalOn && processor.isTaalRunning() && ! pending);
+    if (pending != fillWasPending)
+    {
+        fillWasPending = pending;
+        fillButton.setButtonText (pending ? "Fill queued" : "Fill to next Sam");
+    }
 
     if (++tick % 3 != 0)
         return;
@@ -529,10 +548,11 @@ void MainPanel::resized()
     {
         auto r = tuningPanel.reduced (12, 0).withTrimmedTop (42).withHeight (28);
         auto take = [&r] (int width) { auto c = r.removeFromLeft (width); r.removeFromLeft (14); return c; };
-        placeChoice (instrument, take (166));
-        placeChoice (source, take (130));
-        placeChoice (tonic, take (95));
-        placeChoice (raga, take (228));
+        placeChoice (instrument, take (160));
+        placeChoice (source, take (126));
+        placeChoice (tonic, take (100));
+        lockSaButton.setBounds (take (80));
+        placeChoice (raga, take (192));
         placeChoice (tuning, take (180));
     }
 
@@ -558,7 +578,8 @@ void MainPanel::resized()
         row1.removeFromLeft (14);
         placeChoice (taalDrum, row1.removeFromLeft (110));
 
-        row2.removeFromLeft (140);
+        fillButton.setBounds (row2.removeFromLeft (130));
+        row2.removeFromLeft (10);
         placeChoice (taalMatra, row2.removeFromLeft (180));
         row2.removeFromLeft (14);
         placeChoice (taalSync, row2.removeFromLeft (110));

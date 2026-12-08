@@ -400,6 +400,86 @@ EngineParams taalParams (int taal, float variation)
     return p;
 }
 
+void testCuedFills()
+{
+    std::printf ("one-shot fills to sam\n");
+    for (int taal = 0; taal < kNumTaals; ++taal)
+        for (int drum = 0; drum < 2; ++drum)
+        {
+            auto p = taalParams (taal, 0.0f);
+            p.taalDrum = drum;
+            const int len = getParsedTaal (taal).length();
+            // Start just before the pickup. A duplicate command must not arm another cycle.
+            HostSim h (p, 240.0, len - 2.25);
+            h.session.engine.requestFillToSam();
+            h.run (0.03, 128);
+            CHECK (h.session.engine.isFillQueued(), "fill armed for taal %d drum %d", taal, drum);
+            h.session.engine.requestFillToSam();
+            h.run (0.8, 331);
+            const int tabla[] = { 9, 0, 3, 11, 1, 8 };
+            const int dholak[] = { 0, 4, 9, 4, 0, 4 };
+            const double offsets[] = { -2, -1.5, -1, -0.75, -0.5, -0.25 };
+            const auto first = std::find_if (h.log.begin(), h.log.end(), [len] (const auto& e) { return e.matra >= len - 2; });
+            bool pickupAndLanding = h.log.end() - first >= 7;
+            for (int i = 0; pickupAndLanding && i < 6; ++i)
+                pickupAndLanding = first[i].matra == len + offsets[i]
+                                && first[i].bol == (drum ? dholak : tabla)[i];
+            CHECK (pickupAndLanding && first[6].matra == len && first[6].velocity == 1.0f
+                   && first[6].bol == getParsedTaal (taal).matras.front().strokes[0],
+                   "one complete pickup and native sam for taal %d drum %d", taal, drum);
+            CHECK (! h.session.engine.isFillQueued(), "fill disarmed on sam");
+        }
+
+    // A cue in the last half matra leaves just the last subdivision; negative host PPQ is legal.
+    HostSim late (taalParams (3, 0.0f), 120.0, -0.4);
+    late.session.engine.requestFillToSam();
+    late.run (0.3, 128);
+    CHECK (late.log.size() == 2 && late.log[0].matra == -0.25 && late.log[1].matra == 0
+           && late.log[1].bol == 5, "late Rupak pickup resolves to Tin at zero");
+    late.run (3.6, 256);
+    CHECK (std::none_of (late.log.begin() + std::min<size_t> (2, late.log.size()), late.log.end(),
+                         [] (const auto& e) { return e.matra != std::floor (e.matra); }),
+           "subsequent cycle uses the regular theka");
+
+    // Cancel stale cues on edits to the clock/grid, transport, and rhythm selection.
+    auto p = taalParams (5, 0.0f);
+    HostSim h (p, 120.0, 0.0);
+    auto arm = [&] { h.session.engine.requestFillToSam(); h.run (0.02, 128); };
+    auto cancelled = [&] (const char* why)
+    {
+        h.run (0.02, 128);
+        CHECK (! h.session.engine.isFillQueued(), "cue cancelled on %s", why);
+    };
+    arm(); h.t.ppq = 3.0; cancelled ("forward seek");
+    arm(); h.t.ppq = 0.0; cancelled ("loop");
+    arm(); h.t.playing = false; cancelled ("stop");
+    arm(); CHECK (! h.session.engine.isFillQueued(), "ignore cues while stopped");
+    h.t.playing = true;
+    arm(); p.taal = 4; h.session.engine.setParams (p); cancelled ("taal change");
+    arm(); p.taalMatrasPerQuarter = 2.0; h.session.engine.setParams (p); cancelled ("matra size change");
+    arm(); p.taalDrum = 1; h.session.engine.setParams (p); cancelled ("drum change");
+    arm(); p.taalFollowHost = false; h.session.engine.setParams (p); cancelled ("clock change");
+    arm(); h.session.engine.cancelTaalFill(); cancelled ("explicit cancel");
+    arm(); p.taalOn = false; h.session.engine.setParams (p); cancelled ("player off");
+    arm(); CHECK (! h.session.engine.isFillQueued(), "ignore cues while taal is off");
+
+    p = taalParams (5, 0.0f);
+    p.taalFollowHost = false;
+    p.taalTempo = 240.0;
+    Session freeRun (p);
+    std::vector<StrokeEvent> events;
+    freeRun.engine.getTaalPlayer().log = &events;
+    freeRun.engine.requestFillToSam();
+    freeRun.run (1.5); // exactly one six-matra cycle
+    freeRun.engine.requestFillToSam();
+    freeRun.run (0.05);
+    CHECK (events.size() == 11 && events[10].matra == 6 && events[10].velocity == 1.0f
+           && freeRun.engine.isFillQueued(), "standalone pickup and re-cue on sam");
+    freeRun.run (1.5);
+    CHECK (events.size() == 21 && events.back().matra == 12 && events.back().velocity == 1.0f
+           && ! freeRun.engine.isFillQueued(), "second free-tempo landing");
+}
+
 void testTaal()
 {
     std::printf ("taal player\n");
@@ -740,6 +820,7 @@ int main (int argc, char** argv)
     testDroneAndSampleRates();
     testInstrumentSwitchMidNote();
     testTaal();
+    testCuedFills();
     testAcousticPlayback();
 
     if (argc > 1)

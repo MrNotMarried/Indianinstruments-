@@ -22,6 +22,25 @@ Both modes run fully offline.
    to Ma to audition the other tanpura tuning. For an exposed sitar line,
    turn up **Glide** and overlap two notes to play meend.
 
+### Keep a vocal in key and cue a fill (0.3)
+
+Choose the singer’s note under **Sa**, then switch on **Lock Sa**. Presets now
+keep that tonic, including **Acoustic - C# Teentaal**. You can still change Sa
+by hand. Logic remembers the switch and the tonic when you save the session.
+
+With the taal player running, click **Fill to next Sam** any time before the
+next cycle. The drummer plays a pickup over the last two matras and lands on
+the cycle’s normal first bol. A late click plays the portion that still fits.
+**Fill queued** shows that the request is active. A stop or timeline jump
+cancels it. The same control works in the standalone app.
+
+To place a repeatable cue in a Logic MIDI region, add **CC 80** at **127**
+before the pickup. Set it back to **0** just afterwards to make a short pulse.
+The region replays the cue on a bounce. A click on the plug-in is a live cue.
+
+[Hear the tabla cue in Keherwa](docs/audio/Fill-to-Sam.mp3). The first cycle
+plays straight. The second cycle picks up at 0:07 and lands on sam at 0:08.
+
 [Listen to the acoustic ensemble](docs/audio/Acoustic-Ensemble.mp3) ·
 [Hear the solo instruments](docs/audio/Acoustic-Solo-Showcase.mp3)
 

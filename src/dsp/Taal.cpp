@@ -12,6 +12,16 @@ namespace
     // bol indices, matching the drum key map in Drum.cpp
     enum : int8_t { Ge = 0, Ke = 1, GheSlide = 2, Tit = 3, Na = 4, Tin = 5, Te = 6, Tun = 7, Ta = 8, Dha = 9, Dhin = 10, Ra = 11 };
 
+    // Two strokes in the penultimate matra, then four strokes leading into sam.
+    constexpr Matra tablaPickup[] = {
+        { { Dha, Ge }, 2, { 0.80f, 0.60f } },
+        { { Tit, Ra, Ke, Ta }, 4, { 0.76f, 0.62f, 0.68f, 0.83f } }
+    };
+    constexpr Matra dholakPickup[] = {
+        { { Ge, Na }, 2, { 0.78f, 0.63f } },
+        { { Dha, Na, Ge, Na }, 4, { 0.80f, 0.60f, 0.69f, 0.84f } }
+    };
+
     std::vector<std::string> split (const std::string& s, char sep)
     {
         std::vector<std::string> out;
@@ -163,6 +173,7 @@ void TaalPlayer::reset()
         v.reset();
     numPending = 0;
     running = wasOn = false;
+    cancelFill();
     hostPpq = freePpq = lastEnd = 0.0;
     cyclePosition = 0.0;
 }
@@ -180,9 +191,13 @@ Matra TaalPlayer::matraAt (int64_t absoluteMatra, const TaalSettings& s) const
     const int64_t cycle = floorDiv (absoluteMatra, len);
     const int idx = static_cast<int> (absoluteMatra - cycle * len);
 
+    const bool cuedCycle = fillSam && cycle == floorDiv (*fillSam, len) - 1;
+    if (cuedCycle && idx >= len - 2)
+        return (s.kind == DrumKind::Dholak ? dholakPickup : tablaPickup)[idx - (len - 2)];
+
     // Tihai: a phrase played three times whose last stroke lands on the next sam.
     // TitRaKeTa Dha - | TitRaKeTa Dha - | TitRaKeTa (Dha on sam), sixteen pulses over four matras.
-    if (s.variation >= 0.5f && len >= 6)
+    if (! cuedCycle && s.variation >= 0.5f && len >= 6)
     {
         const int every = s.variation >= 0.85f ? 2 : 4;
         if (((cycle % every) + every) % every == every - 1 && idx >= len - 4)
@@ -233,6 +248,8 @@ Matra TaalPlayer::matraAt (int64_t absoluteMatra, const TaalSettings& s) const
     for (int k = 0; k < m.count; ++k)
         m.velocity[k] *= 1.0f + 0.06f * (2.0f * hash01 (cycle, idx, s.taal, 10 + k) - 1.0f);
 
+    if (fillSam && absoluteMatra == *fillSam)
+        m.velocity[0] = 1.0f; // Resolve on the taal's own bol, including Tin on Rupak.
     return m;
 }
 
@@ -253,7 +270,8 @@ void TaalPlayer::schedule (double from, double to, int numSamples, const TaalSet
 
             const int offset = std::clamp (static_cast<int> ((when - from) / span * numSamples), 0, numSamples - 1);
             const int64_t cycle = floorDiv (am, getParsedTaal (s.taal).length());
-            const int humanise = static_cast<int> (hash01 (cycle, static_cast<int> (am % 997), s.taal, 20 + k) * 0.0015f * sr);
+            const bool inPickup = fillSam && am >= *fillSam - 2 && (am < *fillSam || (am == *fillSam && k == 0));
+            const int humanise = inPickup ? 0 : static_cast<int> (hash01 (cycle, static_cast<int> (am % 997), s.taal, 20 + k) * 0.0015f * sr);
 
             if (numPending < static_cast<int> (pending.size()))
             {
@@ -318,6 +336,7 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
 
     if (! s.on)
     {
+        cancelFill();
         running = false;
         wasOn = false;
         numPending = 0;
@@ -345,8 +364,6 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
             active = true;
         }
         transportFresh = false;
-        wasFollowingHost = useHost;
-
         bpm = std::clamp (bpm, 10.0, 999.0);
         const double end = start + bpm / 60.0 * numSamples / sr;
         (useHost ? hostPpq : freePpq) = end;
@@ -356,6 +373,20 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
             const double p0 = start * s.matrasPerQuarter;
             const double p1 = end * s.matrasPerQuarter;
             double from = p0 - 1.0e-9;
+
+            // Accept ordinary sub-beat clock jitter while discarding cues after a relocation.
+            if (useHost != wasFollowingHost || s.taal != lastTaal || s.kind != lastKind
+                || s.matrasPerQuarter != lastMatrasPerQuarter || std::abs (p0 - lastEnd) > 0.002)
+                fillSam.reset();
+            const int length = getParsedTaal (s.taal).length();
+            const bool cueOnLanding = fillRequested && fillSam && p0 + 1.0e-9 >= static_cast<double> (*fillSam);
+            if (fillRequested && ! fillSam)
+            {
+                // Tolerate sub-sample rounding when a MIDI cue falls exactly on sam.
+                const auto matra = static_cast<int64_t> (std::floor (p0 + 1.0e-9));
+                fillSam = (floorDiv (matra, length) + 1) * length;
+            }
+            fillRequested = false;
 
             // small differences between our clock and the host's are drift, not a jump:
             // continue where we left off so nothing is played twice or skipped
@@ -367,16 +398,28 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
             if (p1 > from)
                 schedule (from, p1, numSamples, s);
 
+            if (fillSam && p1 > static_cast<double> (*fillSam))
+            {
+                if (cueOnLanding)
+                    *fillSam += length; // A fresh command on sam cues the following cycle.
+                else
+                    fillSam.reset();
+            }
             lastEnd = p1;
             running = true;
-            cyclePosition = positiveMod (p1, getParsedTaal (s.taal).length());
+            cyclePosition = positiveMod (p1, length);
         }
         else
         {
+            cancelFill();
             running = false;
             numPending = 0;
         }
         wasOn = true;
+        wasFollowingHost = useHost;
+        lastTaal = s.taal;
+        lastKind = s.kind;
+        lastMatrasPerQuarter = s.matrasPerQuarter;
     }
 
     // render, triggering each stroke at its exact sample
