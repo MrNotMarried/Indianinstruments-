@@ -151,7 +151,7 @@ private:
     int mapNote (int note) const noexcept;
     bool isMonoLegato() const noexcept;
     bool usesSampledMelody() const noexcept;
-    void monoNoteOn (int mapped, float velocity);
+    void monoNoteOn (int note, int mapped, float velocity);
     void monoNoteOff();
 
     double sr = 48000.0;
@@ -173,7 +173,8 @@ private:
 
     // which (snapped) note each incoming MIDI note started, for matching note-offs
     std::array<int, 128> noteMap {};
-    std::vector<int> heldNotes;      // mono legato note stack (mapped notes)
+    std::array<bool, 128> keysDown {}; // physical MIDI keys, not snapped pitches
+    std::vector<int> heldNotes;      // mono legato stack of physical keys
     std::array<bool, 128> sustained {};
     bool sustainDown = false;
 

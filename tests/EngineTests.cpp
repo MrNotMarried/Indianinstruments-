@@ -400,6 +400,82 @@ EngineParams taalParams (int taal, float variation)
     return p;
 }
 
+void testMidiEdgeCases()
+{
+    std::printf ("MIDI edge cases: raga collisions, glide routing and boundary notes\n");
+    for (int tonic = 0; tonic < 12; ++tonic)
+        for (int raga = 0; raga < kNumRagas; ++raga)
+        {
+            Tuning t;
+            t.set (tonic, raga, false);
+            for (int note = 0; note < 128; ++note)
+            {
+                const int mapped = t.snap (note);
+                CHECK (mapped >= 0 && mapped <= 127 && t.isAllowed (mapped),
+                       "invalid snapped note: tonic %d raga %d note %d => %d", tonic, raga, note, mapped);
+            }
+        }
+
+    for (bool acoustic : { false, true })
+    {
+        auto p = paramsFor (Instrument::Harmonium);
+        p.acoustic = acoustic;
+        p.raga = 11; // E and F both snap to E in C Bhupali
+        Session chord (p);
+        chord.engine.noteOn (64, 0.8f);
+        chord.engine.noteOn (65, 0.8f);
+        chord.run (0.2);
+        chord.engine.noteOff (65);
+        chord.run (2.0);
+        CHECK (rms (chord.out, 1.6, 2.1) > 0.002f, "shared raga pitch must stay audible while E is held");
+        chord.engine.noteOff (64);
+        chord.run (8.0);
+        CHECK (! chord.engine.getActiveVoiceCount(), "shared raga pitch must release after last key");
+
+        p.instrument = static_cast<int> (Instrument::Bansuri);
+        p.glideMs = 60.0f;
+        Session mono (p);
+        mono.engine.noteOn (64, 0.8f);
+        mono.engine.noteOn (65, 0.8f);
+        mono.run (0.2);
+        mono.engine.noteOff (65);
+        mono.run (2.0);
+        CHECK (rms (mono.out, 1.6, 2.1) > 0.002f, "mono raga collision must not release the still-held key");
+        mono.engine.noteOff (64);
+        mono.run (8.0);
+        CHECK (! mono.engine.getActiveVoiceCount(), "mono collision must release after last key");
+
+        p.instrument = static_cast<int> (Instrument::Sitar);
+        p.glideMs = 0.0f;
+        Session sitar (p);
+        sitar.engine.noteOn (64, 0.8f);
+        sitar.run (0.1);
+        p.glideMs = 90.0f;
+        sitar.engine.setParams (p);
+        CHECK (! sitar.engine.getActiveVoiceCount(), "poly to mono must clear incompatible voices");
+        sitar.engine.noteOff (64);
+        sitar.engine.noteOn (67, 0.8f);
+        sitar.run (0.1);
+        p.glideMs = 0.0f;
+        sitar.engine.setParams (p);
+        CHECK (! sitar.engine.getActiveVoiceCount(), "mono to poly must clear incompatible voices");
+        sitar.engine.noteOff (67);
+    }
+}
+
+void testTaalClockSwitch()
+{
+    auto p = taalParams (4, 0.0f);
+    HostSim h (p, 120.0, 0.03);
+    h.run (0.04, 128); // previous host position is less than 0.25 matra
+    h.log.clear();
+    p.taalFollowHost = false;
+    h.session.engine.setParams (p);
+    h.run (0.04, 128);
+    CHECK (! h.log.empty() && h.log.front().matra == 0.0 && h.log.front().bol == 9,
+           "switching host to free clock must start on sam even near PPQ zero");
+}
+
 void testCuedFills()
 {
     std::printf ("one-shot fills to sam\n");
@@ -821,6 +897,8 @@ int main (int argc, char** argv)
     testInstrumentSwitchMidNote();
     testTaal();
     testCuedFills();
+    testMidiEdgeCases();
+    testTaalClockSwitch();
     testAcousticPlayback();
 
     if (argc > 1)

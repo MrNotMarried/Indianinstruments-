@@ -172,7 +172,15 @@ void TaalPlayer::reset()
     for (auto& v : voices)
         v.reset();
     numPending = 0;
-    running = wasOn = false;
+    running = wasOn = wasFollowingHost = false;
+    transport = {};
+    transportFresh = false;
+    lastTaal = -1;
+    lastMatrasPerQuarter = 1.0;
+    lastKind = DrumKind::Tabla;
+    strokeCounter = 0;
+    sampleClock = 0;
+    rng.seed (0x7A1Au);
     cancelFill();
     hostPpq = freePpq = lastEnd = 0.0;
     cyclePosition = 0.0;
@@ -375,8 +383,9 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
             double from = p0 - 1.0e-9;
 
             // Accept ordinary sub-beat clock jitter while discarding cues after a relocation.
-            if (useHost != wasFollowingHost || s.taal != lastTaal || s.kind != lastKind
-                || s.matrasPerQuarter != lastMatrasPerQuarter || std::abs (p0 - lastEnd) > 0.002)
+            const bool gridChanged = useHost != wasFollowingHost || s.matrasPerQuarter != lastMatrasPerQuarter;
+            const bool patternChanged = s.taal != lastTaal || s.kind != lastKind;
+            if (gridChanged || patternChanged || std::abs (p0 - lastEnd) > 0.002)
                 fillSam.reset();
             const int length = getParsedTaal (s.taal).length();
             const bool cueOnLanding = fillRequested && fillSam && p0 + 1.0e-9 >= static_cast<double> (*fillSam);
@@ -390,10 +399,10 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
 
             // small differences between our clock and the host's are drift, not a jump:
             // continue where we left off so nothing is played twice or skipped
-            if (running && std::abs (p0 - lastEnd) < 0.25)
+            if (running && ! gridChanged && std::abs (p0 - lastEnd) < 0.25)
                 from = lastEnd;
 
-            if (running && std::abs (p0 - lastEnd) >= 0.25)
+            if (gridChanged || patternChanged || (running && std::abs (p0 - lastEnd) >= 0.25))
                 numPending = 0; // discard humanised strokes left behind at the previous position
             if (p1 > from)
                 schedule (from, p1, numSamples, s);

@@ -309,6 +309,9 @@ void Engine::reset()
     drone.reset();
     taalPlayer.reset();
     drumTakes.fill (0);
+    keysDown.fill (false);
+    sustainDown = false;
+    bend = mod = vibratoPhase = 0.0f;
     heldNotes.clear();
     sustained.fill (false);
     for (int i = 0; i < 128; ++i)
@@ -317,6 +320,7 @@ void Engine::reset()
 
 void Engine::setParams (const EngineParams& p)
 {
+    const bool wasMono = isMonoLegato();
     const bool voiceSourceChanged = p.instrument != params.instrument || p.acoustic != params.acoustic;
     const bool tuningChanged = p.tonic != params.tonic || p.raga != params.raga || p.just != params.just;
 
@@ -329,7 +333,9 @@ void Engine::setParams (const EngineParams& p)
         sympathetic.retune (tuning);
     }
 
-    if (voiceSourceChanged)
+    // A change between polyphonic and monophonic voice routing invalidates the
+    // held-note stack. Clear old voices rather than orphan their note-offs.
+    if (voiceSourceChanged || wasMono != isMonoLegato())
     {
         for (auto& v : plucks) v.reset();
         for (auto& v : drums)  v.reset();
@@ -338,6 +344,7 @@ void Engine::setParams (const EngineParams& p)
         melody.reset();
         sympathetic.reset();
         heldNotes.clear();
+        keysDown.fill (false);
         sustained.fill (false);
     }
 }
@@ -378,7 +385,11 @@ void Engine::noteOn (int note, float velocity)
 
     velocity = clamp01 (velocity);
     const int mapped = mapNote (note);
-    noteMap[static_cast<size_t> (note)] = mapped;
+    const auto key = static_cast<size_t> (note);
+    if (keysDown[key] && noteMap[key] != mapped)
+        noteOff (note); // release the old mapped pitch on a retrigger after retuning
+    keysDown[key] = true;
+    noteMap[key] = mapped;
     sustained[static_cast<size_t> (mapped)] = false;
     ++noteCounter;
 
@@ -388,7 +399,7 @@ void Engine::noteOn (int note, float velocity)
     if (usesSampledMelody())
     {
         if (isMonoLegato())
-            monoNoteOn (mapped, velocity);
+            monoNoteOn (note, mapped, velocity);
         else
             melody.noteOn (inst, mapped, tuning.pitchOf (mapped), velocity, false, false);
         return;
@@ -427,7 +438,7 @@ void Engine::noteOn (int note, float velocity)
             if (isMonoLegato())
             {
                 monoVelocity = velocity;
-                monoNoteOn (mapped, velocity);
+                monoNoteOn (note, mapped, velocity);
                 break;
             }
 
@@ -459,10 +470,10 @@ void Engine::noteOn (int note, float velocity)
     }
 }
 
-void Engine::monoNoteOn (int mapped, float velocity)
+void Engine::monoNoteOn (int note, int mapped, float velocity)
 {
-    heldNotes.erase (std::remove (heldNotes.begin(), heldNotes.end(), mapped), heldNotes.end());
-    heldNotes.push_back (mapped);
+    heldNotes.erase (std::remove (heldNotes.begin(), heldNotes.end(), note), heldNotes.end());
+    heldNotes.push_back (note);
     const bool legato = heldNotes.size() > 1;
     const float pitch = tuning.pitchOf (mapped);
     const auto inst = getInstrument();
@@ -500,7 +511,7 @@ void Engine::monoNoteOff()
 
     if (! heldNotes.empty())
     {
-        const int back = heldNotes.back();
+        const int back = noteMap[static_cast<size_t> (heldNotes.back())];
         const float pitch = tuning.pitchOf (back);
         if (usesSampledMelody())
             melody.retarget (back, pitch);
@@ -527,7 +538,11 @@ void Engine::noteOff (int note)
     if (note < 0 || note > 127)
         return;
 
-    const int mapped = noteMap[static_cast<size_t> (note)];
+    const auto key = static_cast<size_t> (note);
+    if (! keysDown[key])
+        return; // unmatched note-off or a voice routing change
+    keysDown[key] = false;
+    const int mapped = noteMap[key];
     const auto fam = familyOf (getInstrument());
 
     if (fam == Family::Drum)
@@ -535,7 +550,7 @@ void Engine::noteOff (int note)
 
     if (isMonoLegato())
     {
-        const auto it = std::find (heldNotes.begin(), heldNotes.end(), mapped);
+        const auto it = std::find (heldNotes.begin(), heldNotes.end(), note);
         if (it == heldNotes.end())
             return;
         const bool wasLast = (it + 1) == heldNotes.end();
@@ -544,6 +559,12 @@ void Engine::noteOff (int note)
             monoNoteOff();
         return;
     }
+
+    // Two distinct physical keys may snap to the same raga pitch. Keep it
+    // sounding until the last key assigned to that pitch is released.
+    for (size_t k = 0; k < keysDown.size(); ++k)
+        if (keysDown[k] && noteMap[k] == mapped)
+            return;
 
     if (sustainDown)
     {
@@ -598,6 +619,7 @@ void Engine::allNotesOff()
     wind.release();
     melody.releaseAll();
     heldNotes.clear();
+    keysDown.fill (false);
     sustained.fill (false);
     sustainDown = false;
 }

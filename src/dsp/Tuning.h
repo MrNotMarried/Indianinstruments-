@@ -88,8 +88,8 @@ public:
 
         for (int d = 1; d <= 6; ++d)
         {
-            if (isAllowed (note - d)) return std::clamp (note - d, 0, 127);
-            if (isAllowed (note + d)) return std::clamp (note + d, 0, 127);
+            if (note - d >= 0 && isAllowed (note - d)) return note - d;
+            if (note + d <= 127 && isAllowed (note + d)) return note + d;
         }
         return note;
     }
