@@ -1,6 +1,7 @@
 // OpenSvar - open-source Indian instruments
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "PluginEditor.h"
+#include "SampleCredits.h"
 
 namespace
 {
@@ -269,6 +270,7 @@ MainPanel::MainPanel (OpenSvarProcessor& p)
     : processor (p), taalDisplay (p), keyboard (p.getKeyboardState(), p.getState())
 {
     setupChoice (instrument, ParamIDs::instrument, "Instrument", OpenSvarProcessor::instrumentNames());
+    setupChoice (source, ParamIDs::acoustic, "Sound source", { "Modelled", "Acoustic" });
     setupChoice (tonic, ParamIDs::tonic, "Sa (tonic)", OpenSvarProcessor::tonicNames());
     setupChoice (raga, ParamIDs::raga, "Raga / scale lock", OpenSvarProcessor::ragaNames());
     setupChoice (tuning, ParamIDs::tuning, "Tuning", { "Equal (12-TET)", "Shruti (Just)" });
@@ -278,6 +280,26 @@ MainPanel::MainPanel (OpenSvarProcessor& p)
     setupChoice (taalDrum, ParamIDs::taalDrum, "Drum", { "Tabla", "Dholak" });
     setupChoice (taalMatra, ParamIDs::taalMatra, "One matra =", { "1/2 note", "1/4 note", "1/8 note" });
     setupChoice (taalSync, ParamIDs::taalSync, "Tempo", { "Follow host", "Free" });
+
+    credits.onClick = [this]
+    {
+        auto viewer = std::make_unique<juce::TextEditor>();
+        viewer->setMultiLine (true);
+        viewer->setReadOnly (true);
+        viewer->setScrollbarsShown (true);
+        viewer->setText (juce::String::fromUTF8 (svar::sampleCredits), false);
+        viewer->setCaretPosition (0);
+        viewer->setSize (580, 400);
+        juce::DialogWindow::LaunchOptions dialog;
+        dialog.content.setOwned (viewer.release());
+        dialog.componentToCentreAround = this;
+        dialog.dialogTitle = "OpenSvar sample credits";
+        dialog.dialogBackgroundColour = SvarLookAndFeel::panel;
+        dialog.escapeKeyTriggersCloseButton = true;
+        dialog.useNativeTitleBar = false;
+        dialog.launchAsync();
+    };
+    addAndMakeVisible (credits);
 
     presetLabel.setText ("Preset", juce::dontSendNotification);
     presetLabel.setColour (juce::Label::textColourId, SvarLookAndFeel::muted);
@@ -391,12 +413,29 @@ void MainPanel::timerCallback()
     const int t = juce::roundToInt (st.getRawParameterValue (ParamIDs::tonic)->load());
     const int r = juce::roundToInt (st.getRawParameterValue (ParamIDs::raga)->load());
 
-    if (inst != lastInstrument)
+    const bool acoustic = st.getRawParameterValue (ParamIDs::acoustic)->load() > 0.5f;
+    if (inst != lastInstrument || acoustic != lastAcoustic)
     {
+        lastAcoustic = acoustic;
         const auto i = juce::jlimit (0, svar::kNumInstruments - 1, inst);
         const auto fam = svar::familyOf (static_cast<svar::Instrument> (i));
-        character.label.setText (svar::kCharacterNames[i], juce::dontSendNotification);
-        hint.setText (kHints[i], juce::dontSendNotification);
+        const auto selected = static_cast<svar::Instrument> (i);
+        const bool sampledLead = acoustic && svar::AcousticMelody::supports (selected);
+        character.label.setText (sampledLead ? "Colour" : svar::kCharacterNames[i], juce::dontSendNotification);
+        juce::String playingHint = kHints[i];
+        if (sampledLead)
+        {
+            switch (selected)
+            {
+                case svar::Instrument::Harmonium: playingHint = "Recorded harmonium keys. Hold a chord with the sustain pedal. Decay sets the release."; break;
+                case svar::Instrument::Santoor: playingHint = "Hold a key for a recorded mallet roll. Release it to damp the sound."; break;
+                case svar::Instrument::Tanpura: playingHint = "Play the recorded drone strings on the keyboard. Use the Tanpura drone to accompany another instrument."; break;
+                case svar::Instrument::Sitar:
+                case svar::Instrument::Sarod: playingHint = "Velocity sets the pluck strength. Turn up Glide and overlap notes for meend. Use the pitch wheel to bend."; break;
+                default: playingHint = "Hold for a sustained note. Overlap notes for legato, use Glide for meend and the mod wheel for vibrato."; break;
+            }
+        }
+        hint.setText (playingHint, juce::dontSendNotification);
 
         sympathetic.slider.setEnabled (fam == svar::Family::Pluck && i != static_cast<int> (svar::Instrument::Tanpura));
         glide.slider.setEnabled (fam == svar::Family::Wind || i == static_cast<int> (svar::Instrument::Sitar)
@@ -483,15 +522,17 @@ void MainPanel::resized()
     presetLabel.setBounds (presetArea.removeFromLeft (54));
     presetBox.setBounds (presetArea);
 
+    credits.setBounds (header.removeFromRight (122).reduced (5, 17));
     bounds.reduce (14, 8);
 
     tuningPanel = bounds.removeFromTop (82);
     {
         auto r = tuningPanel.reduced (12, 0).withTrimmedTop (42).withHeight (28);
         auto take = [&r] (int width) { auto c = r.removeFromLeft (width); r.removeFromLeft (14); return c; };
-        placeChoice (instrument, take (220));
-        placeChoice (tonic, take (110));
-        placeChoice (raga, take (250));
+        placeChoice (instrument, take (166));
+        placeChoice (source, take (130));
+        placeChoice (tonic, take (95));
+        placeChoice (raga, take (228));
         placeChoice (tuning, take (180));
     }
 

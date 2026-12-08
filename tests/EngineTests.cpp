@@ -545,9 +545,107 @@ void testTaal()
 }
 
 //==============================================================================
+void testAcousticPlayback()
+{
+    std::printf ("acoustic playback, release and source changes\n");
+    for (int i = 0; i < kNumInstruments; ++i)
+    {
+        auto p = paramsFor (static_cast<Instrument> (i));
+        p.acoustic = true;
+        p.sympathetic = 0;
+        Session s (p);
+        s.engine.noteOn (61, 0.82f);
+        s.run (0.5);
+        CHECK (allFinite (s.out) && rms (s.out, 0.0, 0.5) > 0.001, "%s acoustic patch silent", kInstrumentNames[i]);
+        s.engine.noteOff (61);
+        s.run (12.0);
+        CHECK (s.engine.getActiveVoiceCount() == 0, "%s acoustic voice stuck", kInstrumentNames[i]);
+        s.engine.noteOn (61, 0.9f);
+        s.run (0.05);
+        p.acoustic = false;
+        s.engine.setParams (p);
+        CHECK (s.engine.getActiveVoiceCount() == 0, "%s left a voice after changing source", kInstrumentNames[i]);
+    }
+
+    auto p = paramsFor (Instrument::Harmonium);
+    p.vibrato = p.sympathetic = 0.0f;
+    Session model (p);
+    model.engine.noteOn (64, 0.85f);
+    model.run (0.5);
+    p.acoustic = true;
+    Session recorded (p);
+    recorded.engine.noteOn (64, 0.85f);
+    recorded.run (0.5);
+    CHECK (recorded.out.l != model.out.l, "harmonium acoustic mode did not change the sound");
+    recorded.engine.sustainPedal (true);
+    recorded.engine.noteOff (64);
+    recorded.run (3.0);
+    CHECK (rms (recorded.out, 2.5, 3.5) > 0.003f, "recorded harmonium stops under sustain pedal");
+    recorded.engine.sustainPedal (false);
+    recorded.run (4.0);
+    CHECK (recorded.engine.getActiveVoiceCount() == 0, "recorded harmonium sustain pedal stuck");
+
+    for (auto inst : { Instrument::Sitar, Instrument::Shehnai })
+    {
+        auto q = paramsFor (inst);
+        q.acoustic = true;
+        q.glideMs = 100.0f;
+        Session solo (q, 96000.0);
+        solo.engine.noteOn (61, 0.8f);
+        solo.run (0.15);
+        solo.engine.noteOn (65, 0.9f);
+        solo.run (0.15);
+        solo.engine.noteOff (65);
+        solo.run (0.1);
+        CHECK (solo.engine.getActiveVoiceCount() == 1, "acoustic legato lost the held note");
+        solo.engine.allNotesOff();
+        solo.run (8.0);
+        CHECK (allFinite (solo.out) && !solo.engine.getActiveVoiceCount(), "acoustic legato stuck");
+    }
+}
+
+void renderAcousticEnsemble (const std::string& dir)
+{
+    auto p = paramsFor (Instrument::Harmonium);
+    p.acoustic = true;
+    p.tonic = 1;
+    p.droneOn = p.taalOn = true;
+    p.droneLevel = 0.48f;
+    p.taalLevel = 0.65f;
+    p.taalVariation = 0.10f;
+    p.taalFollowHost = false;
+    p.taalTempo = 100.0;
+    p.sympathetic = 0;
+    Session s (p, 44100.0);
+    s.run (9.6); // A full cycle of Teentaal with the Pa drone.
+    const int phrase[] = { 61, 65, 68, 70, 68, 65, 63, 61 };
+    for (int voice = 0; voice < 2; ++voice)
+    {
+        if (voice == 1)
+        {
+            p.instrument = static_cast<int> (Instrument::Sitar);
+            p.sympathetic = 0.32f;
+            p.glideMs = 90.0f;
+            s.engine.setParams (p);
+        }
+        for (int note : phrase)
+        {
+            s.engine.noteOn (note, 0.78f);
+            s.run (0.96);
+            s.engine.noteOff (note);
+            s.run (0.24);
+        }
+    }
+    p.droneOn = p.taalOn = false;
+    s.engine.setParams (p);
+    s.run (1.2);
+    writeWav (dir + "/OpenSvar-Acoustic-Ensemble.wav", s.out);
+}
+
 void renderDemos (const std::string& dir)
 {
     std::printf ("rendering demos into %s\n", dir.c_str());
+    renderAcousticEnsemble (dir);
     // a short Yaman phrase: N R G M D N S'
     const int phrase[] = { 59, 62, 64, 66, 69, 71, 72, 71, 69, 66, 64, 62, 60 };
 
@@ -642,6 +740,7 @@ int main (int argc, char** argv)
     testDroneAndSampleRates();
     testInstrumentSwitchMidNote();
     testTaal();
+    testAcousticPlayback();
 
     if (argc > 1)
         renderDemos (argv[1]);

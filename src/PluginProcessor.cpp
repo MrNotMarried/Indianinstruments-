@@ -14,6 +14,7 @@ namespace
         int bendRange;
         bool drone;
         float reverbMix;
+        bool acousticTeentaal = false;
     };
 
     // instrument: 0 Sitar 1 Sarod 2 Santoor 3 Tanpura 4 Tabla 5 Dholak 6 Bansuri 7 Shehnai 8 Harmonium
@@ -31,6 +32,7 @@ namespace
         { "Shehnai - Bhairav",       7, 0, 7,  true,  0.55f, 0.35f, 0.5f,  0.0f,  50.0f, 0.4f,  2, true,  0.3f  },
         { "Harmonium - Khamaj",      8, 0, 3,  false, 0.45f, 0.3f,  0.5f,  0.0f,  0.0f,  0.0f,  2, false, 0.18f },
         { "Harmonium - Chromatic",   8, 0, 0,  false, 0.5f,  0.3f,  0.35f, 0.0f,  0.0f,  0.0f,  2, false, 0.15f },
+        { "Acoustic - C# Teentaal",  8, 1, 0,  false, 0.5f,  0.45f, 0.5f,  0.0f,  0.0f,  0.0f,  2, true,  0.12f, true },
     };
 
     constexpr int kNumPresets = static_cast<int> (sizeof (kPresets) / sizeof (kPresets[0]));
@@ -137,6 +139,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenSvarProcessor::createLay
                                                            [] (float v, int) { return String (roundToInt (v)) + " bpm"; })));
     layout.add (unit (ParamIDs::taalLevel, "Taal Level", 0.7f, pct));
     layout.add (unit (ParamIDs::taalVariation, "Taal Variation", 0.25f, pct));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::acoustic, 2 }, "Sound Source",
+                                                        StringArray { "Modelled", "Acoustic" }, 1));
     return layout;
 }
 
@@ -146,6 +150,7 @@ OpenSvarProcessor::OpenSvarProcessor()
       state (*this, nullptr, "OpenSvar", createLayout())
 {
     auto get = [this] (const char* id) { return state.getRawParameterValue (id); };
+    p.acoustic    = get (ParamIDs::acoustic);
     p.instrument  = get (ParamIDs::instrument);
     p.tonic       = get (ParamIDs::tonic);
     p.raga        = get (ParamIDs::raga);
@@ -196,6 +201,7 @@ void OpenSvarProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 svar::EngineParams OpenSvarProcessor::readParams() const
 {
     svar::EngineParams e;
+    e.acoustic    = p.acoustic->load() > 0.5f;
     e.instrument  = juce::roundToInt (p.instrument->load());
     e.tonic       = juce::roundToInt (p.tonic->load());
     e.raga        = juce::roundToInt (p.raga->load());
@@ -359,6 +365,7 @@ void OpenSvarProcessor::setCurrentProgram (int index)
     if (! juce::isPositiveAndBelow (index, kNumPresets) || index == currentProgram)
         return;
 
+    const bool wasAccompaniment = kPresets[currentProgram].acousticTeentaal;
     currentProgram = index;
     const auto& pr = kPresets[index];
 
@@ -381,6 +388,25 @@ void OpenSvarProcessor::setCurrentProgram (int index)
     set (ParamIDs::bendRange, static_cast<float> (pr.bendRange));
     set (ParamIDs::droneOn, pr.drone ? 1.0f : 0.0f);
     set (ParamIDs::reverbMix, pr.reverbMix);
+    if (pr.acousticTeentaal)
+    {
+        set (ParamIDs::acoustic, 1.0f);
+        set (ParamIDs::droneFirst, 0.0f);
+        set (ParamIDs::droneLevel, 0.48f);
+        set (ParamIDs::droneSpeed, 4.5f);
+        set (ParamIDs::taal, 0.0f);
+        set (ParamIDs::taalDrum, 0.0f);
+        set (ParamIDs::taalMatra, 1.0f);
+        set (ParamIDs::taalSync, 0.0f);
+        set (ParamIDs::taalTempo, 100.0f);
+        set (ParamIDs::taalLevel, 0.65f);
+        set (ParamIDs::taalVariation, 0.1f);
+        set (ParamIDs::taalOn, 1.0f);
+    }
+    else if (wasAccompaniment)
+    {
+        set (ParamIDs::taalOn, 0.0f);
+    }
 }
 
 //==============================================================================
@@ -402,6 +428,14 @@ void OpenSvarProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto tree = juce::ValueTree::fromXml (*xml);
             currentProgram = juce::jlimit (0, kNumPresets - 1, static_cast<int> (tree.getProperty ("program", 0)));
             uiScale.store (juce::jlimit (0.6f, 2.0f, static_cast<float> (tree.getProperty ("uiScale", 0.9f))));
+            // Sessions saved before the sample bank used the physical models throughout.
+            if (! tree.getChildWithProperty ("id", ParamIDs::acoustic).isValid())
+            {
+                juce::ValueTree source ("PARAM");
+                source.setProperty ("id", ParamIDs::acoustic, nullptr);
+                source.setProperty ("value", 0.0f, nullptr);
+                tree.appendChild (source, nullptr);
+            }
             state.replaceState (tree);
         }
     }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
-#include "Common.h"
+#include "AcousticRhythm.h"
 
 namespace svar
 {
@@ -77,6 +77,7 @@ public:
         trebleExc = bassExc = 0;
         noiseEnv = 0;
         age = 0;
+        recorded.reset();
     }
 
     bool isActive() const noexcept { return active; }
@@ -90,6 +91,8 @@ public:
         float bassFreq = 98.0f;
         float tone = 0.5f;         // brightness of the stroke
         float decayScale = 1.0f;
+        bool acoustic = false;
+        uint32_t take = 0;
     };
 
     void trigger (int midiNote, float velocity, const Settings& s, uint64_t time, Rng& rng);
@@ -104,6 +107,7 @@ private:
     void setupHead (Mode* modes, const HeadStroke& hs, const float* ratios, float baseFreq,
                     float velocity, float decayScale) noexcept;
 
+    AcousticHit recorded;
     float sr = 48000.0f;
     bool active = false;
     int note = -1;

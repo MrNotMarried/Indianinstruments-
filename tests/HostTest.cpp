@@ -5,10 +5,12 @@
 // every instrument, MIDI, parameter automation, state save/restore,
 // odd block sizes / sample rates, and editor creation.
 //
-//   opensvar_host_test <path/to/OpenSvar.vst3>
+//   opensvar_host_test <path/to/OpenSvar.vst3> [screenshot.png | --legacy-state-only]
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
+
+#include "fixtures/LegacyStateXml.h"
 
 using namespace juce;
 
@@ -31,6 +33,42 @@ AudioProcessorParameter* findParam (AudioPluginInstance& p, const String& name)
         if (param->getName (64) == name)
             return param;
     return nullptr;
+}
+
+void testLegacyState (AudioPluginInstance& plugin, AudioProcessorParameter& source,
+                      AudioProcessorParameter& instrument, AudioProcessorParameter& character,
+                      AudioProcessorParameter& drone)
+{
+    const auto legacy = parseXML (legacyStateXml);
+    check (legacy != nullptr, "v0.1 state fixture parses");
+    if (legacy == nullptr)
+        return;
+
+    // Use JUCE's VST3 host envelope to pass the original processor state to the plug-in.
+    MemoryBlock component;
+    AudioProcessor::copyXmlToBinary (*legacy, component);
+    XmlElement envelope ("VST3PluginState");
+    envelope.createNewChildElement ("IComponent")->addTextElement (component.toBase64Encoding());
+    MemoryBlock legacySession;
+    AudioProcessor::copyXmlToBinary (envelope, legacySession);
+
+    source.setValueNotifyingHost (1.0f);
+    MemoryBlock acousticSession;
+    plugin.getStateInformation (acousticSession);
+    check (source.getValue() > 0.5f, "Acoustic active before opening v0.1 session");
+    plugin.setStateInformation (legacySession.getData(), static_cast<int> (legacySession.getSize()));
+    check (source.getValue() < 0.5f, "opening v0.1 session switches Acoustic to Modelled");
+    check (instrument.getCurrentValueAsText() == "Sarod", "v0.1 Sarod instrument restored");
+    check (std::abs (character.getValue() - 0.375f) < 0.001f, "v0.1 custom Character restored");
+    check (drone.getValue() > 0.5f, "v0.1 drone switch restored");
+
+    MemoryBlock migrated;
+    plugin.getStateInformation (migrated);
+    plugin.setStateInformation (acousticSession.getData(), static_cast<int> (acousticSession.getSize()));
+    check (source.getValue() > 0.5f, "opening v0.2 Acoustic session restores Acoustic");
+    plugin.setStateInformation (migrated.getData(), static_cast<int> (migrated.getSize()));
+    check (source.getValue() < 0.5f, "resaved v0.1 session reopens in Modelled");
+    plugin.setStateInformation (acousticSession.getData(), static_cast<int> (acousticSession.getSize()));
 }
 
 struct Stats
@@ -78,7 +116,7 @@ int main (int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cout << "usage: opensvar_host_test <OpenSvar.vst3>" << std::endl;
+        std::cout << "usage: opensvar_host_test <OpenSvar.vst3> [screenshot.png | --legacy-state-only]" << std::endl;
         return 2;
     }
 
@@ -108,9 +146,21 @@ int main (int argc, char** argv)
 
     auto* instrument = findParam (*plugin, "Instrument");
     auto* drone = findParam (*plugin, "Tanpura Drone");
+    auto* source = findParam (*plugin, "Sound Source");
+    check (source != nullptr && source->getNumSteps() == 2 && source->getValue() > 0.5f, "new instances use Acoustic");
     auto* character = findParam (*plugin, "Character");
     check (instrument != nullptr && drone != nullptr && character != nullptr, "expected parameters are exposed");
     std::cout << "parameters: " << plugin->getParameters().size() << ", programs: " << plugin->getNumPrograms() << std::endl;
+
+    if (source != nullptr && instrument != nullptr && character != nullptr && drone != nullptr)
+        testLegacyState (*plugin, *source, *instrument, *character, *drone);
+
+    if (argc == 3 && String (argv[2]) == "--legacy-state-only")
+    {
+        plugin->releaseResources();
+        std::cout << (failures == 0 ? "LEGACY STATE TEST PASSED" : "LEGACY STATE TEST FAILED") << std::endl;
+        return failures == 0 ? 0 : 1;
+    }
 
     // 1. every instrument makes sound
     const int numInstruments = instrument != nullptr ? instrument->getNumSteps() : 0;
@@ -157,13 +207,16 @@ int main (int argc, char** argv)
 
     // 3. state round trip
     {
+        if (source != nullptr) source->setValueNotifyingHost (0.0f);
         character->setValueNotifyingHost (0.83f);
         MemoryBlock state;
         plugin->getStateInformation (state);
         check (state.getSize() > 100, "state is saved");
+        if (source != nullptr) source->setValueNotifyingHost (1.0f);
         character->setValueNotifyingHost (0.1f);
         drone->setValueNotifyingHost (0.0f);
         plugin->setStateInformation (state.getData(), (int) state.getSize());
+        check (source != nullptr && source->getValue() < 0.5f, "saved modelled mode restored");
         check (std::abs (character->getValue() - 0.83f) < 0.01f, "character restored from state");
         check (drone->getValue() > 0.5f, "drone switch restored from state");
 

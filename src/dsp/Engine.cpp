@@ -160,6 +160,10 @@ void TanpuraDrone::reset() noexcept
     dcR.reset();
     clock = 0.0;
     nextString = 0;
+    recorded.reset();
+    modelRinging = hadRecordedCycle = usedRecordedSource = false;
+    acousticMix = 0.0f;
+    lastSaNote = lastFirst = -1;
     levelSmoothed = 0.0f;
     wasOn = false;
 }
@@ -169,11 +173,7 @@ void TanpuraDrone::process (float* left, float* right, int numSamples, const Eng
     if (! p.droneOn && ! wasOn)
         return;
 
-    if (p.droneOn && ! wasOn)
-    {
-        clock = 0.0;
-        nextString = 0;
-    }
+    const bool starting = p.droneOn && ! wasOn;
     wasOn = true;
 
     // Sa of the drone sits in the 3rd octave (male tanpura range)
@@ -183,15 +183,33 @@ void TanpuraDrone::process (float* left, float* right, int numSamples, const Eng
     const float freqs[4] = { sa * firstRatios[std::clamp (p.droneFirst, 0, 3)],
                              sa * 1.0003f, sa * 0.9997f, sa * 0.5f };
 
-    for (size_t i = 0; i < strings.size(); ++i)
+    if (lastSaNote != saNote || lastFirst != p.droneFirst)
     {
-        strings[i].setFrequency (freqs[i]);
-        strings[i].setDecay (i == 3 ? 12.0f : 9.0f);
-        strings[i].setDamping (0.55f);
-        strings[i].setJawari (0.85f);
+        for (size_t i = 0; i < strings.size(); ++i)
+        {
+            strings[i].setFrequency (freqs[i]);
+            strings[i].setDecay (i == 3 ? 12.0f : 9.0f);
+            strings[i].setDamping (0.55f);
+            strings[i].setJawari (0.85f);
+        }
+        lastSaNote = saNote;
+        lastFirst = p.droneFirst;
     }
 
     const float cycle = std::clamp (p.droneCycle, 1.0f, 20.0f);
+    const bool recordedCycle = recorded.selectCycle (p.acoustic ? p.droneFirst : -1, sa, cycle, sr);
+    const bool recordedSource = p.acoustic && (recordedCycle || recorded.hasStrings());
+    if (starting || (! recordedCycle && (hadRecordedCycle || recordedSource != usedRecordedSource)))
+    {
+        // When leaving a continuously played recording, start the first new
+        // string during its fade rather than waiting for the next scheduled pluck.
+        clock = 0.0;
+        nextString = 0;
+    }
+    if (starting) acousticMix = recordedSource ? 1.0f : 0.0f;
+    hadRecordedCycle = recordedCycle;
+    usedRecordedSource = recordedSource;
+    const float sourceRamp = 1.0f / (0.045f * sr);
     const float offsets[4] = { 0.0f, 0.22f, 0.44f, 0.66f };
     const float target = p.droneOn ? p.droneLevel : 0.0f;
     const float smooth = 1.0f - std::exp (-1.0f / (0.05f * sr));
@@ -204,7 +222,12 @@ void TanpuraDrone::process (float* left, float* right, int numSamples, const Eng
             if (nextString < 4 && clock >= offsets[nextString] * cycle)
             {
                 auto& s = strings[static_cast<size_t> (nextString)];
-                s.pluck (0.22f * (0.9f + 0.1f * rng.next01()), 0.35f, 0.25f, rng);
+                const float strength = 0.22f * (0.9f + 0.1f * rng.next01());
+                if (! recordedCycle && (! recordedSource || ! recorded.pluck (nextString, freqs[nextString], strength, sr)))
+                {
+                    s.pluck (strength, 0.35f, 0.25f, rng);
+                    modelRinging = true;
+                }
                 ++nextString;
             }
 
@@ -219,16 +242,33 @@ void TanpuraDrone::process (float* left, float* right, int numSamples, const Eng
         levelSmoothed += (target - levelSmoothed) * smooth;
 
         float l = 0.0f, r = 0.0f;
-        for (size_t i = 0; i < strings.size(); ++i)
+        if (modelRinging)
         {
-            const float v = strings[i].tick();
-            l += v * panL[i];
-            r += v * panR[i];
+            for (size_t i = 0; i < strings.size(); ++i)
+            {
+                const float v = strings[i].tick();
+                l += v * panL[i];
+                r += v * panR[i];
+            }
         }
 
+        float sampledL = 0.0f, sampledR = 0.0f;
+        recorded.tick (sampledL, sampledR);
+        if (recordedSource)
+            acousticMix = std::min (1.0f, acousticMix + sourceRamp);
+        else
+            acousticMix = std::max (0.0f, acousticMix - sourceRamp);
+        l = l * (1.0f - acousticMix) + sampledL * acousticMix;
+        r = r * (1.0f - acousticMix) + sampledR * acousticMix;
         left[n]  += dcL.process (l) * levelSmoothed * 2.5f;
         right[n] += dcR.process (r) * levelSmoothed * 2.5f;
     }
+
+    if (p.acoustic && modelRinging)
+        modelRinging = std::any_of (strings.begin(), strings.end(), [] (const KarplusString& string)
+        {
+            return string.getEnvelope() > 1.0e-6f;
+        });
 
     if (! p.droneOn && levelSmoothed < 1.0e-4f)
         reset();
@@ -244,6 +284,8 @@ void Engine::prepare (double sampleRate, int maxBlockSize)
     for (auto& v : drums)  v.prepare (fsr);
     for (auto& v : reeds)  v.prepare (fsr);
     wind.prepare (fsr);
+    melody.prepare (fsr);
+    heldNotes.reserve (128);
     sympathetic.prepare (fsr);
     drone.prepare (fsr);
     taalPlayer.prepare (fsr);
@@ -262,9 +304,11 @@ void Engine::reset()
     for (auto& v : drums)  v.reset();
     for (auto& v : reeds)  v.reset();
     wind.reset();
+    melody.reset();
     sympathetic.reset();
     drone.reset();
     taalPlayer.reset();
+    drumTakes.fill (0);
     heldNotes.clear();
     sustained.fill (false);
     for (int i = 0; i < 128; ++i)
@@ -273,7 +317,7 @@ void Engine::reset()
 
 void Engine::setParams (const EngineParams& p)
 {
-    const bool instrumentChanged = p.instrument != params.instrument;
+    const bool voiceSourceChanged = p.instrument != params.instrument || p.acoustic != params.acoustic;
     const bool tuningChanged = p.tonic != params.tonic || p.raga != params.raga || p.just != params.just;
 
     params = p;
@@ -285,12 +329,13 @@ void Engine::setParams (const EngineParams& p)
         sympathetic.retune (tuning);
     }
 
-    if (instrumentChanged)
+    if (voiceSourceChanged)
     {
         for (auto& v : plucks) v.reset();
         for (auto& v : drums)  v.reset();
         for (auto& v : reeds)  v.reset();
         wind.reset();
+        melody.reset();
         sympathetic.reset();
         heldNotes.clear();
         sustained.fill (false);
@@ -305,6 +350,11 @@ ToneSettings Engine::toneSettings() const noexcept
 int Engine::mapNote (int note) const noexcept
 {
     return familyOf (getInstrument()) == Family::Drum ? note : tuning.snap (note);
+}
+
+bool Engine::usesSampledMelody() const noexcept
+{
+    return params.acoustic && AcousticMelody::supports (getInstrument());
 }
 
 bool Engine::isMonoLegato() const noexcept
@@ -335,6 +385,15 @@ void Engine::noteOn (int note, float velocity)
     const auto inst = getInstrument();
     const auto ts = toneSettings();
 
+    if (usesSampledMelody())
+    {
+        if (isMonoLegato())
+            monoNoteOn (mapped, velocity);
+        else
+            melody.noteOn (inst, mapped, tuning.pitchOf (mapped), velocity, false, false);
+        return;
+    }
+
     switch (familyOf (inst))
     {
         case Family::Drum:
@@ -353,6 +412,8 @@ void Engine::noteOn (int note, float velocity)
             const float bassTune = (params.character - 0.5f) * 12.0f;
             s.bassFreq = s.trebleFreq / (s.kind == DrumKind::Tabla ? 2.75f : 2.4f) * std::exp2 (bassTune / 12.0f);
             s.tone = params.tone;
+            s.acoustic = params.acoustic;
+            s.take = drumTakes[static_cast<size_t> (note % 12)]++;
             s.decayScale = lerp (0.4f, 2.0f, params.decay);
 
             const int idx = allocate (drums, [] (const DrumVoice&) { return false; });
@@ -406,6 +467,12 @@ void Engine::monoNoteOn (int mapped, float velocity)
     const float pitch = tuning.pitchOf (mapped);
     const auto inst = getInstrument();
 
+    if (usesSampledMelody())
+    {
+        melody.noteOn (inst, mapped, pitch, velocity, true, legato);
+        return;
+    }
+
     if (familyOf (inst) == Family::Wind)
     {
         wind.start (inst == Instrument::Bansuri ? WindVoice::Kind::Bansuri : WindVoice::Kind::Shehnai,
@@ -435,7 +502,9 @@ void Engine::monoNoteOff()
     {
         const int back = heldNotes.back();
         const float pitch = tuning.pitchOf (back);
-        if (isWind)
+        if (usesSampledMelody())
+            melody.retarget (back, pitch);
+        else if (isWind)
             wind.setTargetPitch (pitch);
         else
         {
@@ -445,7 +514,9 @@ void Engine::monoNoteOff()
         return;
     }
 
-    if (isWind)
+    if (usesSampledMelody())
+        melody.releaseAll();
+    else if (isWind)
         wind.release();
     else
         plucks[0].release();
@@ -480,7 +551,9 @@ void Engine::noteOff (int note)
         return;
     }
 
-    if (fam == Family::Pluck)
+    if (usesSampledMelody())
+        melody.release (mapped);
+    else if (fam == Family::Pluck)
     {
         for (auto& v : plucks)
             if (v.isActive() && v.getNote() == mapped && ! v.isReleased())
@@ -508,6 +581,7 @@ void Engine::sustainPedal (bool down)
         if (! sustained[static_cast<size_t> (n)])
             continue;
         sustained[static_cast<size_t> (n)] = false;
+        melody.release (n);
         for (auto& v : plucks)
             if (v.isActive() && v.getNote() == n)
                 v.release();
@@ -522,6 +596,7 @@ void Engine::allNotesOff()
     for (auto& v : plucks) if (v.isActive()) v.release();
     for (auto& v : reeds)  if (v.isActive()) v.release();
     wind.release();
+    melody.releaseAll();
     heldNotes.clear();
     sustained.fill (false);
     sustainDown = false;
@@ -529,7 +604,7 @@ void Engine::allNotesOff()
 
 int Engine::getActiveVoiceCount() const noexcept
 {
-    int count = wind.isActive() ? 1 : 0;
+    int count = melody.activeCount() + (wind.isActive() ? 1 : 0);
     for (auto& v : plucks) count += v.isActive() ? 1 : 0;
     for (auto& v : drums)  count += v.isActive() ? 1 : 0;
     for (auto& v : reeds)  count += v.isActive() ? 1 : 0;
@@ -570,7 +645,25 @@ void Engine::renderBlock (float* left, float* right, int numSamples)
     float* dry = dryMono.data();
     std::fill (dry, dry + numSamples, 0.0f);
 
-    switch (fam)
+    if (usesSampledMelody())
+    {
+        float depth = 0.0f;
+        if (fam == Family::Wind)
+            depth = params.vibrato * 0.35f + mod * 0.9f;
+        if (fam == Family::Pluck)
+            depth = params.vibrato * 0.08f + mod * 0.7f;
+
+        melody.render (dry, numSamples, ts, bendSemis + lfo * depth, glideCoeff);
+        for (int n = 0; n < numSamples; ++n)
+        {
+            left[n]  += dry[n] * 0.75f;
+            right[n] += dry[n] * 0.75f;
+        }
+        const float amount = params.sympathetic * sympatheticScale (inst);
+        if (fam == Family::Pluck && amount > 0.0f)
+            sympathetic.process (dry, left, right, numSamples, amount);
+    }
+    else switch (fam)
     {
         case Family::Pluck:
         {
@@ -643,6 +736,7 @@ void Engine::renderBlock (float* left, float* right, int numSamples)
 
     TaalSettings ts2;
     ts2.on = params.taalOn;
+    ts2.acoustic = params.acoustic;
     ts2.taal = std::clamp (params.taal, 0, kNumTaals - 1);
     ts2.kind = params.taalDrum == 1 ? DrumKind::Dholak : DrumKind::Tabla;
     ts2.level = params.taalLevel;

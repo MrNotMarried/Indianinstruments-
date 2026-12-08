@@ -6,7 +6,7 @@ if(NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures on macOS")
 endif()
 
-project(OpenSvar VERSION 0.1.0 LANGUAGES C CXX)
+project(OpenSvar VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,10 +17,13 @@ option(OPENSVAR_BUILD_TESTS  "Build the headless DSP tests" ON)
 # ---------------------------------------------------------------------------
 # The DSP engine is plain C++ with no dependencies, so it can be tested anywhere.
 add_library(opensvar_dsp STATIC
+    src/dsp/AcousticMelody.cpp
     src/dsp/Engine.cpp
     src/dsp/Drum.cpp
     src/dsp/Taal.cpp)
 target_include_directories(opensvar_dsp PUBLIC src)
+include(cmake/EmbedRhythm.cmake)
+opensvar_embed_pcm(opensvar_dsp melody "${CMAKE_CURRENT_SOURCE_DIR}/assets/acoustic/melodic")
 set_target_properties(opensvar_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(OPENSVAR_BUILD_TESTS)
@@ -28,6 +31,9 @@ if(OPENSVAR_BUILD_TESTS)
     add_executable(opensvar_tests tests/EngineTests.cpp)
     target_link_libraries(opensvar_tests PRIVATE opensvar_dsp)
     add_test(NAME engine COMMAND opensvar_tests)
+    add_executable(opensvar_acoustic_rhythm_tests tests/AcousticRhythmTests.cpp)
+    target_link_libraries(opensvar_acoustic_rhythm_tests PRIVATE opensvar_dsp)
+    add_test(NAME acoustic_rhythm COMMAND opensvar_acoustic_rhythm_tests)
 endif()
 
 if(NOT OPENSVAR_BUILD_PLUGIN)
@@ -71,6 +77,15 @@ juce_add_plugin(OpenSvar
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
     VST3_CATEGORIES Instrument Synth
     MICROPHONE_PERMISSION_ENABLED FALSE)
+
+set(credit_sources assets/acoustic/rhythm/CREDITS.md assets/acoustic/melodic/CREDITS.md)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${credit_sources})
+foreach(credit_file IN LISTS credit_sources)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${credit_file}" credit_text)
+    string(APPEND SAMPLE_CREDITS "${credit_text}\n\n")
+endforeach()
+configure_file(cmake/SampleCredits.h.in generated/SampleCredits.h @ONLY)
+target_include_directories(OpenSvar PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 target_sources(OpenSvar PRIVATE
     src/PluginProcessor.cpp

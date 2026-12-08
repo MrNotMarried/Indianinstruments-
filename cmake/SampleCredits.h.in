@@ -1,0 +1,5 @@
+#pragma once
+namespace svar
+{
+inline constexpr char sampleCredits[] = R"credit(@SAMPLE_CREDITS@)credit";
+}

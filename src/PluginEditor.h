@@ -96,8 +96,9 @@ private:
 
     OpenSvarProcessor& processor;
 
-    Choice instrument, tonic, raga, tuning, droneFirst;
+    Choice instrument, source, tonic, raga, tuning, droneFirst;
     Choice taal, taalDrum, taalMatra, taalSync;
+    juce::TextButton credits { "Sample credits" };
     juce::ComboBox presetBox;
     juce::Label presetLabel;
 
@@ -115,6 +116,7 @@ private:
 
     juce::Rectangle<int> soundPanel, dronePanel, fxPanel, tuningPanel, taalPanel;
     int lastInstrument = -1, lastTonic = -1, lastRaga = -1;
+    bool lastAcoustic = false;
     int tick = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainPanel)

@@ -79,6 +79,7 @@ struct TaalSettings
     bool followHost = true;
     double freeTempo = 100.0;
     int tonic = 0;
+    bool acoustic = false;
 };
 
 /** For tests: every stroke the player triggers. */
@@ -116,11 +117,12 @@ public:
 
 private:
     void schedule (double from, double to, int numSamples, const TaalSettings& s);
-    void trigger (int bol, float velocity, const TaalSettings& s);
+    void trigger (int bol, float velocity, uint32_t take, const TaalSettings& s);
 
     struct Pending
     {
         int64_t at;
+        uint32_t take;
         int bol;
         float velocity;
     };

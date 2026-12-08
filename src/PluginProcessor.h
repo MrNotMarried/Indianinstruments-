@@ -10,6 +10,7 @@
 namespace ParamIDs
 {
     inline constexpr auto instrument  = "instrument";
+    inline constexpr auto acoustic    = "acoustic";
     inline constexpr auto tonic       = "tonic";
     inline constexpr auto raga        = "raga";
     inline constexpr auto tuning      = "tuning";
@@ -100,6 +101,7 @@ private:
 
     struct Cached
     {
+        std::atomic<float>* acoustic = nullptr;
         std::atomic<float>* instrument = nullptr, *tonic = nullptr, *raga = nullptr, *tuning = nullptr;
         std::atomic<float>* tone = nullptr, *decay = nullptr, *character = nullptr, *sympathetic = nullptr;
         std::atomic<float>* glide = nullptr, *vibrato = nullptr, *bendRange = nullptr;

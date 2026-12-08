@@ -5,12 +5,47 @@ instruments. It runs as an **Audio Unit (AU)** in **Logic Pro** and GarageBand,
 as a **VST3** in Ableton Live, Cubase, FL Studio, Reaper, Bitwig and others,
 and as a **standalone app**.
 
-The instruments are synthesised with physical modelling, so there is no sample
-library to download, and everything (code and sound) is open source.
+New instances start in **Acoustic** mode, which plays recordings bundled inside
+the plug-in. Pick **Modelled** in the Sound source menu for the original
+physical models. Sessions saved by version 0.1 reopen with their original sound.
+Both modes run fully offline.
 
 ![OpenSvar screenshot](docs/screenshot.png)
 
-## Instruments
+## Try the acoustic instruments
+
+1. Load OpenSvar on a software instrument track in Logic Pro.
+2. Choose **Acoustic - C# Teentaal** from the Preset menu. Press Play in Logic
+   for the host-synced tabla. The Pa tanpura drone plays underneath, and the
+   keyboard plays harmonium. The standalone app runs at 100 BPM by default.
+3. Try the same phrase in **Acoustic** and **Modelled**. Change **First string**
+   to Ma to audition the other tanpura tuning. For an exposed sitar line,
+   turn up **Glide** and overlap two notes to play meend.
+
+[Listen to the acoustic ensemble](docs/audio/Acoustic-Ensemble.mp3) ·
+[Hear the solo instruments](docs/audio/Acoustic-Solo-Showcase.mp3)
+
+| Instrument | Acoustic sound and performance controls |
+|---|---|
+| Tabla | Alternate hand strikes are available for ten recorded stroke groups. Dhin combines a ringing treble stroke and bass stroke. The same bank serves the keyboard and all seven taals. |
+| Dholak | Ge and the sliding Ghe use a recorded bass palm stroke. Na uses the recorded treble palm. Dha combines both heads. The other dholak articulations use the physical model. |
+| Tanpura | Pa and Ma use four continuous cycles of a traditional tanpura from 2.8 to 6.0 seconds per cycle. Sa and cycle speed can be adjusted independently. Ni, Sa and extreme cycle speeds use individually recorded drone-string plucks from a Swar Sangam. Those plucks also supply the playable instrument. |
+| Harmonium | 38 recorded keys with looped reeds and sustain-pedal support. Velocity controls playing level and Decay controls release. |
+| Sitar | 26 recorded sitar notes with ringing tails, sympathetic resonance and controllable meend. |
+| Shehnai and bansuri | 22 shehnai and 11 bansuri recordings with sustain loops, legato, pitch wheel and modulation. |
+| Santoor | Holding a key plays a recorded mallet roll. |
+| Sarod | Nine single strokes from Uma Guha playing Raga Sri. The original notes span G3–C♯5. Glide connects notes and pitches outside that register transpose the nearest recording. |
+
+On sampled melodic voices, **Tone** controls brightness and **Colour** controls the attack.
+The pitch map measures the sounding pitch of each selected recording. Keys
+between recorded pitches use a nearby source. New pitches and playing levels
+do not imply additional studio takes. Open **Sample credits** in the plug-in
+for the musicians, source recordings, edits and licenses. The
+[rhythm credits](assets/acoustic/rhythm/CREDITS.md) and
+[melodic credits](assets/acoustic/melodic/CREDITS.md) are also available here.
+
+## Physical models
+
 
 | Instrument | How it is made | Character knob | Demo |
 |---|---|---|---|
@@ -24,7 +59,7 @@ library to download, and everything (code and sound) is open source.
 | **Shehnai** | Double reed with nasal formants | Reed buzz | [mp3](docs/audio/Shehnai.mp3) |
 | **Harmonium** | Free reeds: two beating banks plus an octave reed | Reed beating | [mp3](docs/audio/Harmonium.mp3) |
 
-The demos are rendered directly by the test program (`opensvar_tests demos/`),
+The individual demos in the table above illustrate Modelled mode. They are rendered directly by the test program (`opensvar_tests demos/`),
 with the tanpura drone on, except for the drums.
 
 ## Taal player
@@ -121,7 +156,7 @@ Download **OpenSvar-Linux.tar.gz** and copy `OpenSvar.vst3` to `~/.vst3/`.
 
 ## Build from source
 
-You need CMake 3.22+ and a C++17 compiler (Xcode on macOS, Visual Studio 2022
+You need CMake 3.22+, Python 3 for embedding the bundled recordings, and a C++17 compiler (Xcode on macOS, Visual Studio 2022
 on Windows). CMake downloads [JUCE](https://juce.com) automatically.
 
 ```bash
@@ -183,14 +218,14 @@ Ideas that would help most:
 - More ragas, with their characteristic shrutis (for example the ati-komal Re of Todi)
 - Sarangi, esraj, veena, mridangam and ghatam models
 - MPE support for expressive meend
-- An optional sample-based mode that loads a user's own recordings
+- User-imported sample banks
 
 ## Licence
 
-OpenSvar is licensed under the **GNU AGPL v3** (see [LICENSE](LICENSE)).
+OpenSvar's software is licensed under the **GNU AGPL v3** (see [LICENSE](LICENSE)).
 It is built with the [JUCE](https://juce.com) framework, which is used under
-its AGPLv3 open-source licence. You may use the plug-in freely in your own
-music, including commercial releases: the licence covers the software, not the
-music you make with it.
+its AGPLv3 open-source licence. The software licence covers the plug-in code. You can use OpenSvar to make commercial music.
+
+The third-party recordings retain the individual Creative Commons licenses in the sample credits.
 
 "Svar" (स्वर) means *note* or *tone*.

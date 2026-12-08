@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 
+#include "AcousticMelody.h"
 #include "Drum.h"
 #include "Taal.h"
 #include "Tuning.h"
@@ -57,6 +58,7 @@ struct EngineParams
     double taalMatrasPerQuarter = 1.0;
     bool taalFollowHost = true;
     double taalTempo = 100.0; // used when not following the host
+    bool acoustic = false;
 };
 
 //==============================================================================
@@ -88,6 +90,7 @@ public:
     void process (float* left, float* right, int numSamples, const EngineParams& p, int tonic, float tone) noexcept;
 
 private:
+    AcousticDrone recorded;
     std::array<KarplusString, 4> strings;
     std::array<float, 4> panL {}, panR {};
     DcBlocker dcL, dcR;
@@ -97,6 +100,9 @@ private:
     int nextString = 0;
     float levelSmoothed = 0.0f;
     bool wasOn = false;
+    bool modelRinging = false, hadRecordedCycle = false, usedRecordedSource = false;
+    float acousticMix = 0.0f;
+    int lastSaNote = -1, lastFirst = -1;
 };
 
 //==============================================================================
@@ -141,6 +147,7 @@ private:
     ToneSettings toneSettings() const noexcept;
     int mapNote (int note) const noexcept;
     bool isMonoLegato() const noexcept;
+    bool usesSampledMelody() const noexcept;
     void monoNoteOn (int mapped, float velocity);
     void monoNoteOff();
 
@@ -152,8 +159,10 @@ private:
 
     std::array<PluckVoice, kMaxVoices> plucks;
     std::array<DrumVoice, kMaxVoices> drums;
+    std::array<uint32_t, 12> drumTakes {};
     std::array<ReedVoice, kMaxVoices> reeds;
     WindVoice wind;
+    AcousticMelody melody;
 
     SympatheticBank sympathetic;
     TanpuraDrone drone;

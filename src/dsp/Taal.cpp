@@ -256,7 +256,11 @@ void TaalPlayer::schedule (double from, double to, int numSamples, const TaalSet
             const int humanise = static_cast<int> (hash01 (cycle, static_cast<int> (am % 997), s.taal, 20 + k) * 0.0015f * sr);
 
             if (numPending < static_cast<int> (pending.size()))
-                pending[static_cast<size_t> (numPending++)] = { sampleClock + offset + humanise, m.strokes[k], clamp01 (m.velocity[k]) };
+            {
+                // Take selection follows the score, including through host seeks and bounces.
+                const auto take = static_cast<uint32_t> (am) + static_cast<uint32_t> (k) + static_cast<uint32_t> (cycle);
+                pending[static_cast<size_t> (numPending++)] = { sampleClock + offset + humanise, take, m.strokes[k], clamp01 (m.velocity[k]) };
+            }
 
             if (log != nullptr)
                 log->push_back ({ when, m.strokes[k], m.velocity[k] });
@@ -264,7 +268,7 @@ void TaalPlayer::schedule (double from, double to, int numSamples, const TaalSet
     }
 }
 
-void TaalPlayer::trigger (int bol, float velocity, const TaalSettings& s)
+void TaalPlayer::trigger (int bol, float velocity, uint32_t take, const TaalSettings& s)
 {
     const Bol& b = getBol (s.kind, bol);
     if (b.chokeTreble || b.chokeBass)
@@ -291,6 +295,8 @@ void TaalPlayer::trigger (int bol, float velocity, const TaalSettings& s)
 
     DrumVoice::Settings ds;
     ds.kind = s.kind;
+    ds.acoustic = s.acoustic;
+    ds.take = take;
     const int dayanNote = s.tonic <= 6 ? 60 + s.tonic : 48 + s.tonic;
     ds.trebleFreq = midiToHz (static_cast<float> (dayanNote));
     ds.bassFreq = ds.trebleFreq / (s.kind == DrumKind::Tabla ? 2.75f : 2.4f);
@@ -356,6 +362,8 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
             if (running && std::abs (p0 - lastEnd) < 0.25)
                 from = lastEnd;
 
+            if (running && std::abs (p0 - lastEnd) >= 0.25)
+                numPending = 0; // discard humanised strokes left behind at the previous position
             if (p1 > from)
                 schedule (from, p1, numSamples, s);
 
@@ -366,6 +374,7 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
         else
         {
             running = false;
+            numPending = 0;
         }
         wasOn = true;
     }
@@ -381,7 +390,8 @@ void TaalPlayer::process (float* left, float* right, int numSamples, const TaalS
         {
             if (pending[static_cast<size_t> (i)].at <= sampleClock + pos)
             {
-                trigger (pending[static_cast<size_t> (i)].bol, pending[static_cast<size_t> (i)].velocity, s);
+                const auto& event = pending[static_cast<size_t> (i)];
+                trigger (event.bol, event.velocity, event.take, s);
                 pending[static_cast<size_t> (i)] = pending[static_cast<size_t> (--numPending)];
             }
             else

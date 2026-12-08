@@ -85,6 +85,10 @@ void DrumVoice::trigger (int midiNote, float velocity, const Settings& s, uint64
     startTime = time;
     active = true;
     age = 0;
+    recorded.reset();
+    if (s.acoustic && recorded.start (s.kind, midiNote, s.take, velocity, s.tone, s.decayScale,
+                                      s.trebleFreq, s.bassFreq, sr))
+        return;
     rng.seed (static_cast<uint32_t> (sharedRng.next01() * 4.0e9f) | 1u);
 
     const bool tabla = s.kind == DrumKind::Tabla;
@@ -141,6 +145,11 @@ void DrumVoice::trigger (int midiNote, float velocity, const Settings& s, uint64
 
 void DrumVoice::choke (bool trebleHead, bool bassHead) noexcept
 {
+    if (recorded.isActive())
+    {
+        recorded.choke (trebleHead, bassHead);
+        return;
+    }
     auto damp = [this] (Mode* modes)
     {
         const float rNew = t60ToCoeff (0.06f, sr);
@@ -165,6 +174,13 @@ void DrumVoice::render (float* left, float* right, int numSamples, float bassPit
 {
     if (! active)
         return;
+
+    if (recorded.isActive())
+    {
+        recorded.render (left, right, numSamples, bassPitchSemis);
+        active = recorded.isActive();
+        return;
+    }
 
     constexpr float trebleGainOut = 0.32f, bassGainOut = 0.5f;
     float tl, tr, bl, br;
